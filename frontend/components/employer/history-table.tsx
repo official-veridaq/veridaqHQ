@@ -8,6 +8,8 @@ type Item = {
   status: string
   result: string | null
   claimType: number
+  courseName?: string | null
+  verificationMethod?: string
   createdAt: string
   completedAt?: string
   institution: { name: string }
@@ -55,7 +57,13 @@ export function HistoryTable({ items }: { items: Item[] }) {
             <tr key={item.id} className="table-row">
               <td className="text-muted py-3">{format(new Date(item.createdAt), "dd MMM yyyy")}</td>
               <td className="text-foreground py-3">{item.institution.name}</td>
-              <td className="text-muted py-3">Type {item.claimType}</td>
+              <td className="text-muted py-3">
+                {item.verificationMethod === "MANUAL_INSTITUTION_REVIEW"
+                  ? item.courseName
+                    ? `${item.courseName} (manual review)`
+                    : "Manual review"
+                  : `Type ${item.claimType}`}
+              </td>
               <td className="py-3">
                 {item.result ? (
                   <span className={resultClass[item.result] ?? "badge-muted"}>

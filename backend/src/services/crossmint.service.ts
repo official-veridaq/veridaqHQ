@@ -102,8 +102,8 @@ export class CrossmintService {
   verifyWebhookSignature(payload: string, signature: string): boolean {
     const secret = config.CROSSMINT_WEBHOOK_SECRET
     if (!secret) {
-      log.warn("CROSSMINT_WEBHOOK_SECRET not configured — skipping webhook verification")
-      return true
+      log.error("CROSSMINT_WEBHOOK_SECRET is not configured — rejecting webhook")
+      return false
     }
 
     try {

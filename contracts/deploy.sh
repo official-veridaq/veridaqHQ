@@ -1,131 +1,166 @@
 #!/usr/bin/env bash
-set -euo pipefail
+set -Eeuo pipefail
 
-# VERIDAQ Soroban Contract Deploy Script
-# Deploys all 3 contracts to Stellar testnet, initializes them, and prints .env values.
-# Run from repo root: bash contracts/deploy.sh
-#
-# Prerequisites:
-#   1. stellar CLI installed (v26.1.0+)
-#   2. A funded Stellar identity: stellar keys generate veridaq-admin
-#   3. Funded via friendbot: curl "https://friendbot.stellar.org?addr=$(stellar keys address veridaq-admin)"
-#   4. Build WASM: cargo build --target wasm32v1-none --release -p institution-registry -p groth16-verifier -p veridaq-core
+# Fresh Soroban testnet deployment. This script deliberately does not reuse
+# old contract IDs or register a placeholder verification key.
+# Run from the repository root: bash contracts/deploy.sh
+
+ROOT_DIR="$(cd -- "$(dirname -- "${BASH_SOURCE[0]}")/.." && pwd)"
+cd "$ROOT_DIR"
+
+fail() {
+  printf '\n[VERIDAQ] ERROR: %s\n' "$*" >&2
+  exit 1
+}
 
 RPC_URL="${STELLAR_RPC_URL:-https://soroban-testnet.stellar.org}"
 NETWORK_PASSPHRASE="${STELLAR_NETWORK_PASSPHRASE:-Test SDF Network ; September 2015}"
 SOURCE="${STELLAR_SOURCE:-veridaq-admin}"
-CONTRACTS_DIR="contracts/target/wasm32v1-none/release"
+VK_PATH="${VK_PATH:-circuits/build/verification_key.json}"
 XLM_ASSET_ID="${XLM_ASSET_ID:-CDLZFC3SYJYDZT7K67VZ75HPJVIEUVNIXF47ZG2FB2RMQQVU2HHGCYSC}"
-VK_HASH="0000000000000000000000000000000000000000000000000000000000000001"
+CONTRACTS_DIR="contracts/target/wasm32v1-none/release"
 
-# Zero G1/G2 points for mock VK
-Z64="00000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
-Z128="0000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000000"
+# Read only the base32 secret value from .env when it was not exported. Never
+# print it. It is written back only to the user's private local .env file.
+[[ -f .env ]] || fail "A private .env file is required. Run bash start.sh once, then set the real Stellar admin key in .env."
 
-ADMIN_KEY=$(stellar keys address "$SOURCE" 2>/dev/null) || { echo "ERROR: Source '$SOURCE' not found. Run: stellar keys generate $SOURCE"; exit 1; }
+if [[ -z "${PLATFORM_ADMIN_SECRET_KEY:-}" && -f .env ]]; then
+  PLATFORM_ADMIN_SECRET_KEY="$(sed -n 's/^PLATFORM_ADMIN_SECRET_KEY=//p' .env | tail -n 1)"
+fi
+[[ -n "${PLATFORM_ADMIN_SECRET_KEY:-}" ]] || fail "Set PLATFORM_ADMIN_SECRET_KEY in your private .env or shell environment."
+[[ "$NETWORK_PASSPHRASE" == "Test SDF Network ; September 2015" ]] || fail "This script is restricted to Stellar testnet. Refusing a non-testnet deployment."
+command -v stellar >/dev/null 2>&1 || fail "Install Stellar CLI v26.1.0 or newer."
+command -v cargo >/dev/null 2>&1 || fail "Rust and Cargo are required."
+command -v pnpm >/dev/null 2>&1 || fail "Install pnpm 9 or newer."
+if command -v sha256sum >/dev/null 2>&1; then
+  hash_file() { sha256sum "$1" | awk '{print $1}'; }
+elif command -v shasum >/dev/null 2>&1; then
+  hash_file() { shasum -a 256 "$1" | awk '{print $1}'; }
+else
+  fail "sha256sum or shasum is required to fingerprint the verification key."
+fi
+[[ -s "$VK_PATH" ]] || fail "Verification key not found at $VK_PATH. Run pnpm circuit:compile and pnpm circuit:setup first."
 
-echo "=== VERIDAQ Contract Deployment ==="
-echo "RPC URL:      $RPC_URL"
-echo "Network:      $NETWORK_PASSPHRASE"
-echo "Source:       $SOURCE"
-echo "Admin:        $ADMIN_KEY"
-echo ""
+ADMIN_KEY="$(stellar keys address "$SOURCE" 2>/dev/null)" || fail "Stellar identity '$SOURCE' is not configured. Generate/import the identity and fund it with testnet XLM first."
+VK_HASH="$(hash_file "$VK_PATH")"
 
-deploy() {
+printf '\n=== VERIDAQ fresh Stellar testnet deployment ===\n'
+printf 'RPC:          %s\n' "$RPC_URL"
+printf 'Network:      %s\n' "$NETWORK_PASSPHRASE"
+printf 'Source alias: %s\n' "$SOURCE"
+printf 'Admin public: %s\n' "$ADMIN_KEY"
+printf 'VK hash:      %s\n\n' "$VK_HASH"
+
+# Validate that the secret configured for the backend is the same identity
+# that the Stellar CLI will use to sign deployment and invocation transactions.
+PLATFORM_ADMIN_SECRET_KEY="$PLATFORM_ADMIN_SECRET_KEY" \
+STELLAR_SOURCE="$SOURCE" \
+VK_HASH="$VK_HASH" \
+pnpm exec tsx tools/register-vk-raw.ts "$VK_PATH" --validate-only
+
+printf '\nBuilding Soroban WASM contracts...\n'
+cargo build --manifest-path contracts/Cargo.toml --target wasm32v1-none --release
+
+deploy_contract() {
   local name="$1"
-  local wasm_file="$2"
-  local alias="$3"
-  echo "Deploying $name..."
+  local wasm="$2"
+  [[ -s "$wasm" ]] || fail "$name WASM artifact is missing: $wasm"
 
-  # Check if already deployed
-  local existing
-  existing=$(stellar contract list --source-account "$SOURCE" --rpc-url "$RPC_URL" --network-passphrase "$NETWORK_PASSPHRASE" 2>/dev/null | grep "$alias" || true)
-  if [ -n "$existing" ]; then
-    echo "  Already deployed, skipping..."
-    return
-  fi
-
-  local result
-  result=$(stellar contract deploy \
-    --wasm "$wasm_file" \
-    --alias "$alias" \
+  printf '\nDeploying %s...\n' "$name"
+  local output
+  if ! output="$(stellar contract deploy \
+    --wasm "$wasm" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
-    --source-account "$SOURCE" 2>&1)
+    --source-account "$SOURCE" 2>&1)"; then
+    printf '%s\n' "$output" >&2
+    fail "$name deployment failed."
+  fi
 
   local contract_id
-  contract_id=$(echo "$result" | grep "✅ Deployed" -A1 | tail -1 | tr -d '[:space:]')
-  if [ -z "$contract_id" ]; then
-    # Try to extract from the lab.stellar.org link
-    contract_id=$(echo "$result" | grep -oP 'contract/[A-Z0-9]+' | head -1 | sed 's/contract\///')
+  contract_id="$(printf '%s\n' "$output" | grep -Eo 'C[A-Z2-7]{55}' | tail -n 1 || true)"
+  if [[ -z "$contract_id" ]]; then
+    printf '%s\n' "$output" >&2
+    fail "Could not safely parse the $name contract ID from Stellar CLI output."
   fi
-  echo "  Contract ID: $contract_id"
-  echo ""
-  eval "DEPLOYED_${name}_ID=$contract_id"
+  printf '%s\n' "$contract_id"
 }
 
-invoke_init() {
-  local id="$1"
+invoke() {
+  local contract_id="$1"
   shift
-  echo "  Initializing..."
   stellar contract invoke \
-    --id "$id" \
+    --id "$contract_id" \
     --source-account "$SOURCE" \
     --rpc-url "$RPC_URL" \
     --network-passphrase "$NETWORK_PASSPHRASE" \
-    -- "$@" 2>&1 | grep -v "^$" || true
+    -- "$@"
 }
 
-DEPLOYED_InstitutionRegistry_ID=""
-DEPLOYED_Groth16Verifier_ID=""
-DEPLOYED_VeridaqCore_ID=""
+INSTITUTION_REGISTRY_ID="$(deploy_contract "InstitutionRegistry" "$CONTRACTS_DIR/institution_registry.wasm")"
+ZK_VERIFIER_ID="$(deploy_contract "Groth16Verifier" "$CONTRACTS_DIR/groth16_verifier.wasm")"
+CREDENTIAL_REGISTRY_ID="$(deploy_contract "VeridaqCore" "$CONTRACTS_DIR/veridaq_core.wasm")"
 
-deploy "InstitutionRegistry" "$CONTRACTS_DIR/institution_registry.wasm" "institution-registry"
-deploy "Groth16Verifier" "$CONTRACTS_DIR/groth16_verifier.wasm" "groth16-verifier"
-deploy "VeridaqCore" "$CONTRACTS_DIR/veridaq_core.wasm" "veridaq-core"
+printf '\nInitializing InstitutionRegistry...\n'
+invoke "$INSTITUTION_REGISTRY_ID" initialize --admin "$ADMIN_KEY"
 
-echo ""
-echo "=== Initializing Contracts ==="
-echo ""
+printf '\nInitializing Groth16Verifier...\n'
+invoke "$ZK_VERIFIER_ID" initialize --admin "$ADMIN_KEY"
 
-echo "1/3 InstitutionRegistry..."
-INIT_ID="${DEPLOYED_InstitutionRegistry_ID:-CCPAEN4LD373FMVDIM6YOTEUXFR3TV3DMFIUHFT2GXL3CO2VEFZBNAJW}"
-invoke_init "$INIT_ID" initialize --admin "$ADMIN_KEY"
+printf '\nRegistering the actual circuit verification key...\n'
+PLATFORM_ADMIN_SECRET_KEY="$PLATFORM_ADMIN_SECRET_KEY" \
+STELLAR_SOURCE="$SOURCE" \
+STELLAR_RPC_URL="$RPC_URL" \
+STELLAR_NETWORK_PASSPHRASE="$NETWORK_PASSPHRASE" \
+ZK_VERIFIER_ID="$ZK_VERIFIER_ID" \
+VK_HASH="$VK_HASH" \
+pnpm exec tsx tools/register-vk-raw.ts "$VK_PATH"
 
-echo "2/3 Groth16Verifier..."
-VER_ID="${DEPLOYED_Groth16Verifier_ID:-CBDGIG7CFFG23VW5KQE4RACEKXNLR4EKAAWSETMXVEV4GGFXSHBTZSD6}"
-invoke_init "$VER_ID" initialize --admin "$ADMIN_KEY"
-echo "  Registering mock VK..."
-stellar contract invoke \
-  --id "$VER_ID" \
-  --source-account "$SOURCE" \
-  --rpc-url "$RPC_URL" \
-  --network-passphrase "$NETWORK_PASSPHRASE" \
-  -- register_vk \
-  --caller "$ADMIN_KEY" \
-  --vk_hash "$VK_HASH" \
-  --vk "{ \"alpha\": \"$Z64\", \"beta\": \"$Z128\", \"gamma\": \"$Z128\", \"delta\": \"$Z128\", \"ic\": [\"$Z64\", \"$Z64\", \"$Z64\", \"$Z64\", \"$Z64\"] }" 2>&1 | grep -v "^$" || true
-
-echo "3/3 VeridaqCore..."
-CORE_ID="${DEPLOYED_VeridaqCore_ID:-CBKCRUJVROO46MQN26SKR3FEKUVK3LPYDGX3FWYJFESUDFIVOCKOCQDS}"
-invoke_init "$CORE_ID" initialize \
+printf '\nInitializing VeridaqCore...\n'
+invoke "$CREDENTIAL_REGISTRY_ID" initialize \
   --admin "$ADMIN_KEY" \
-  --institution_registry "$INIT_ID" \
-  --groth16_verifier "$VER_ID" \
+  --institution_registry "$INSTITUTION_REGISTRY_ID" \
+  --groth16_verifier "$ZK_VERIFIER_ID" \
   --verifier_vk_hash "$VK_HASH" \
   --xlm_asset "$XLM_ASSET_ID"
 
-echo ""
-echo "=== Deployment Complete ==="
-echo ""
-echo "Add these to your .env file:"
-echo ""
-echo "STELLAR_RPC_URL=$RPC_URL"
-echo "STELLAR_NETWORK_PASSPHRASE=$NETWORK_PASSPHRASE"
-echo "INSTITUTION_REGISTRY_ID=$INIT_ID"
-echo "CREDENTIAL_REGISTRY_ID=$CORE_ID"
-echo "REVOCATION_REGISTRY_ID=$CORE_ID"
-echo "ZK_VERIFIER_ID=$VER_ID"
-echo "XLM_ASSET_ID=$XLM_ASSET_ID"
-echo "PLATFORM_ADMIN_SECRET_KEY=<get from: stellar keys show $SOURCE>"
-echo "PLATFORM_ADMIN_PUBLIC_KEY=$ADMIN_KEY"
+# Seed/demo employer uses a valid Stellar public key and is initialised for its
+# own on-chain verification quota. New employers are initialised at registration.
+DEMO_EMPLOYER_WALLET="GDTBSEHROHY6DBR4275ICUMCL46WYYV4BB5YARZMJM373MPLUYVJJORT"
+printf '\nInitializing the seeded demo employer quota...\n'
+invoke "$CREDENTIAL_REGISTRY_ID" init_employer --caller "$ADMIN_KEY" --emp "$DEMO_EMPLOYER_WALLET"
+
+# Keep the local backend configuration in sync with this fresh deployment.
+if [[ -f .env ]]; then
+  set_env() {
+    local key="$1" value="$2"
+    if grep -q "^$key=" .env; then
+      sed -i.bak "s|^$key=.*|$key=$value|" .env
+      rm -f .env.bak
+    else
+      printf '%s=%s\n' "$key" "$value" >> .env
+    fi
+  }
+
+  set_env STELLAR_RPC_URL "$RPC_URL"
+  set_env STELLAR_NETWORK_PASSPHRASE "$NETWORK_PASSPHRASE"
+  set_env INSTITUTION_REGISTRY_ID "$INSTITUTION_REGISTRY_ID"
+  set_env CREDENTIAL_REGISTRY_ID "$CREDENTIAL_REGISTRY_ID"
+  set_env REVOCATION_REGISTRY_ID "$CREDENTIAL_REGISTRY_ID"
+  set_env ZK_VERIFIER_ID "$ZK_VERIFIER_ID"
+  set_env VK_HASH "$VK_HASH"
+  set_env XLM_ASSET_ID "$XLM_ASSET_ID"
+  set_env PLATFORM_ADMIN_PUBLIC_KEY "$ADMIN_KEY"
+  set_env PLATFORM_ADMIN_SECRET_KEY "$PLATFORM_ADMIN_SECRET_KEY"
+  set_env USE_MOCK_BLOCKCHAIN "false"
+  chmod 600 .env
+fi
+
+printf '\n=== Fresh deployment complete ===\n'
+printf 'INSTITUTION_REGISTRY_ID=%s\n' "$INSTITUTION_REGISTRY_ID"
+printf 'CREDENTIAL_REGISTRY_ID=%s\n' "$CREDENTIAL_REGISTRY_ID"
+printf 'REVOCATION_REGISTRY_ID=%s\n' "$CREDENTIAL_REGISTRY_ID"
+printf 'ZK_VERIFIER_ID=%s\n' "$ZK_VERIFIER_ID"
+printf 'VK_HASH=%s\n' "$VK_HASH"
+printf 'PLATFORM_ADMIN_PUBLIC_KEY=%s\n' "$ADMIN_KEY"
+printf '\nThe private admin key was not printed. Keep it only in your private .env / secret manager.\n'

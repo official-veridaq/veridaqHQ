@@ -107,7 +107,9 @@ template CredentialVerifier() {
     cgpaGe.in[0] <== cgpa;
     cgpaGe.in[1] <== threshold;
 
-    // claimType 6: Programme-specific completion (courseHash is non-zero and year valid)
+    // claimType 6: Manual-review-only course marker. courseHash is only checked
+    // as non-zero; it is not bound to a requested course name. The platform
+    // therefore excludes this claim from automated ZK verification.
     component courseNonZero = IsZero();
     courseNonZero.in <== courseHash;
     signal courseValid <== (1 - courseNonZero.out) * yearValid;

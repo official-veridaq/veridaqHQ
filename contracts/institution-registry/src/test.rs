@@ -127,3 +127,51 @@ fn test_non_admin_cannot_register() {
         InstitutionError::Unauthorized
     );
 }
+
+#[test]
+fn test_get_wallet_returns_registered_payout_wallet() {
+    let env = Env::default();
+    let contract_id = env.register(InstitutionRegistry, ());
+    let client = InstitutionRegistryClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let inst_id = BytesN::from_array(&env, &[7u8; 32]);
+    let inst_wallet = Address::generate(&env);
+
+    env.mock_all_auths();
+    client.initialize(&admin);
+    client.register(
+        &admin,
+        &inst_id,
+        &String::from_str(&env, "Wallet Test University"),
+        &inst_wallet,
+    );
+
+    assert_eq!(client.get_wallet(&inst_id), inst_wallet);
+}
+
+#[test]
+fn test_add_earnings_rejects_non_positive_amount() {
+    let env = Env::default();
+    let contract_id = env.register(InstitutionRegistry, ());
+    let client = InstitutionRegistryClient::new(&env, &contract_id);
+
+    let admin = Address::generate(&env);
+    let inst_id = BytesN::from_array(&env, &[8u8; 32]);
+    let inst_wallet = Address::generate(&env);
+
+    env.mock_all_auths();
+    client.initialize(&admin);
+    client.register(
+        &admin,
+        &inst_id,
+        &String::from_str(&env, "Earnings Test University"),
+        &inst_wallet,
+    );
+
+    let result = client.try_add_earnings(&inst_id, &0i128);
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        InstitutionError::InvalidAmount
+    );
+}

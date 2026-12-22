@@ -382,6 +382,7 @@ export class BlockchainService {
   // ── Veridaq Core — Verification ───────────────────────────────────────────
 
   async requestVerification(
+    employerAddress: string,
     institutionId: string,
     nullifier: string,
     claimType: number,
@@ -406,6 +407,7 @@ export class BlockchainService {
       "request_verification",
       [
         scvAddress(this.source!),
+        scvAddress(employerAddress),
         scvBytes32(institutionId),
         scvBytes32(nullifier),
         scvU32(claimType),
@@ -474,17 +476,20 @@ export class BlockchainService {
         ? { error: sim.error, events: sim.events }
         : { error: "unknown", sim }
       log.error({ errInfo, method: "verify_raw" }, "verify_raw simulation failed")
-      return false
+      throw new Error("Soroban verify_raw simulation failed")
     }
 
     if (!sim.result || !sim.result.retval) {
       log.error({ method: "verify_raw" }, "verify_raw simulation has no result")
-      return false
+      throw new Error("Soroban verify_raw simulation returned no result")
     }
 
     const raw = scValToNative(sim.result.retval)
     log.info({ result: raw, method: "verify_raw" }, "verify_raw returned")
-    return typeof raw === "boolean" ? raw : false
+    if (typeof raw !== "boolean") {
+      throw new Error("Soroban verify_raw returned a non-boolean result")
+    }
+    return raw
   }
 
   // ── XLM balance ───────────────────────────────────────────────────────────

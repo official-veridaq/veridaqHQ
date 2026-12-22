@@ -4,7 +4,7 @@
  * This prevents silent misconfiguration in any environment.
  */
 
-import "dotenv/config"
+import dotenv from "dotenv"
 import { resolve, dirname } from "path"
 import { fileURLToPath } from "url"
 import { z } from "zod"
@@ -12,6 +12,7 @@ import { z } from "zod"
 // Workspace root — resolves .env-relative paths (circuits, etc.)
 // This file is at backend/src/config/index.ts, so we go up 3 levels to reach root.
 const ROOT = resolve(dirname(fileURLToPath(import.meta.url)), "../../..")
+dotenv.config({ path: resolve(ROOT, ".env") })
 
 const envSchema = z.object({
   NODE_ENV: z.enum(["development", "test", "production"]).default("development"),
@@ -38,7 +39,7 @@ const envSchema = z.object({
   VK_HASH: z
     .string()
     .regex(/^[0-9a-fA-F]{64}$/, "VK_HASH must be 64 hex chars")
-    .default("af5344e4fd29508aecb2e8e04569dba315866142a350394408aa026e760c694a"),
+    .default("4b1a81400dca6906886138225e5c5a16a2c0cc8a683b11139bab62f6319df0f5"),
 
   PLATFORM_ADMIN_SECRET_KEY: z.string().min(56).optional(),
   PLATFORM_ADMIN_PUBLIC_KEY: z.string().optional(),
@@ -54,7 +55,7 @@ const envSchema = z.object({
   VERIFICATION_KEY_PATH: z
     .string()
     .min(1)
-    .default("packages/circuits/build/verification_key.json")
+    .default("circuits/build/verification_key.json")
     .transform((p) => resolve(ROOT, p)),
 
   // Must be exactly 64 hex characters (32 bytes)

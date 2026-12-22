@@ -242,7 +242,7 @@ model ClaimDefinition {
   institution   Institution @relation(fields: [institutionId], references: [id])
   // Human-readable label shown to employers
   label         String
-  // Circuit claim type code: 1-6
+  // Platform claim code: 1-5 are automated ZK claims; 6 is manual course review
   claimCode     Int
   // If threshold is non-zero, this is a CGPA threshold claim (claimCode 5)
   threshold     Int         @default(0)
@@ -268,11 +268,12 @@ model VerificationRequest {
   credential    Credential?         @relation(fields: [credentialId], references: [id])
   // The matriculation number as entered by the employer (not stored permanently; used to look up credential)
   matricNumber  String
+  courseName    String?
   claimType     Int
   threshold     Int                 @default(0)
   status        VerificationStatus  @default(PENDING)
   result        VerificationResult?
-  // Serialised Groth16 proof — stored for audit purposes; never sent back to the employer in raw form
+  // Groth16 proof or manual institution-review audit metadata; never sent raw to the employer
   proofJson     String?
   // On-chain transaction hash of the verifyProof call
   txHash        String?

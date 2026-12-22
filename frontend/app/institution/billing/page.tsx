@@ -92,27 +92,27 @@ export default function InstitutionBilling() {
               {data?.tier === "FREE" ? (
                 <div className="border-surface-border mt-6 border-t pt-4">
                   <p className="text-muted mb-3 text-sm">
-                    Upgrade to PAID tier to enable sponsored gas for batch submissions. Pay with
-                    crypto or fiat via Crossmint.
+                    Paid tier upgrades are temporarily unavailable while secure payment settlement
+                    is being completed. Your current free-tier access remains active.
                   </p>
                   <button
                     onClick={() => setShowUpgrade(true)}
                     className="bg-accent text-void hover:bg-accent/90 inline-flex items-center gap-2 rounded px-5 py-2.5 text-sm font-medium transition-colors"
                   >
-                    <CreditCard size={16} /> Upgrade to PAID — $75
+                    <CreditCard size={16} /> Upgrade availability
                   </button>
                 </div>
               ) : (
                 <div className="border-surface-border mt-6 border-t pt-4">
                   <p className="text-muted mb-3 text-sm">
-                    Your institution is on the PAID tier. Deposit XLM to fund batch submissions and
-                    sponsored gas via Crossmint or direct crypto transfer.
+                    Your institution is on the PAID tier. New deposits are temporarily unavailable;
+                    existing paymaster balance information remains available.
                   </p>
                   <button
                     onClick={() => setShowDeposit(true)}
                     className="bg-accent text-void hover:bg-accent/90 inline-flex items-center gap-2 rounded px-5 py-2.5 text-sm font-medium transition-colors"
                   >
-                    <ArrowUpCircle size={16} /> Deposit XLM
+                    <ArrowUpCircle size={16} /> Deposit availability
                   </button>
                 </div>
               )}

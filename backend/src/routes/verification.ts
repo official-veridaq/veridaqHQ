@@ -17,7 +17,15 @@ const createRequestBody = z.object({
   matricNumber: z.string().min(5).max(30),
   claimType: z.number().int().min(1).max(6),
   threshold: z.number().int().min(0).max(500).default(0),
-  courseName: z.string().optional(),
+  courseName: z.string().trim().min(1).max(120).optional(),
+}).superRefine((data, ctx) => {
+  if (data.claimType === 6 && !data.courseName) {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["courseName"],
+      message: "Course name is required for manual course-completion review",
+    })
+  }
 })
 
 export const verificationRoutes: FastifyPluginAsync = async (app) => {
@@ -46,8 +54,37 @@ export const verificationRoutes: FastifyPluginAsync = async (app) => {
 
     if (result.error === "REVOKED") return rep.code(409).send({ error: "Credential revoked" })
     if (result.error === "NOT_FOUND") return rep.code(404).send({ error: "Record not found" })
-    if (result.error === "INSTITUTION_KEY_MISSING") {
-      return rep.code(500).send({ error: "Institution key missing" })
+    if (result.error === "EMPLOYER_INACTIVE") {
+      return rep.code(403).send({ error: "Employer account is not approved for verification" })
+    }
+    if (result.error === "INSTITUTION_INACTIVE") {
+      return rep.code(403).send({ error: "Institution is not approved for verification" })
+    }
+    if (result.error === "COURSE_NAME_REQUIRED") {
+      return rep.code(400).send({ error: "Course name is required for manual course-completion review" })
+    }
+    if (result.error === "CLAIM_NOT_SUPPORTED") {
+      return rep.code(400).send({ error: "This claim type is not enabled by the institution" })
+    }
+    if (result.error === "EMPLOYER_NOT_INITIALISED") {
+      return rep
+        .code(503)
+        .send({
+          error: "Employer wallet is not registered on Stellar. Retry shortly or contact support.",
+        })
+    }
+    if (result.error === "NO_VERIFICATIONS_REMAINING") {
+      return rep
+        .code(402)
+        .send({ error: "No verification credits remain. Purchase a credit pack to continue." })
+    }
+    if (result.error === "REVOCATION_CHECK_FAILED") {
+      return rep
+        .code(503)
+        .send({ error: "Unable to confirm credential revocation status. Retry later." })
+    }
+    if (result.error === "INSTITUTION_KEY_MISSING" || result.error === "INSTITUTION_KEY_INVALID") {
+      return rep.code(500).send({ error: "Institution proof key is unavailable" })
     }
     return rep.code(202).send({ requestId: result.requestId, status: result.status })
   })

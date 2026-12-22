@@ -16,8 +16,9 @@ beforeAll(async () => {
   try {
     await prisma.$connect()
     authSvc = new AuthService(prisma)
-  } catch {
-    // Database not available — tests silently skip
+  } catch (err) {
+    if (process.env.CI === "true") throw err
+    // Database not available — local database-dependent tests are skipped.
   }
 })
 

@@ -11,9 +11,11 @@ import bcryptjs from "bcryptjs"
 import crypto from "crypto"
 import jwt from "jsonwebtoken"
 import pino from "pino"
+import { Keypair } from "@stellar/stellar-sdk"
 import { encrypt } from "../utils/crypto.js"
 import { config } from "../config/index.js"
 import { EmailService } from "./email.service.js"
+import { BlockchainService } from "./blockchain.service.js"
 
 const log = pino({ name: "auth-service" })
 
@@ -73,7 +75,7 @@ export class AuthService {
     if (existingCac) throw new Error("CAC number already registered")
 
     const passwordHash = await bcryptjs.hash(data.password, 12)
-    const walletAddress = `0x${crypto.randomBytes(20).toString("hex")}`
+    const walletAddress = Keypair.random().publicKey()
 
     const emp = await this.prisma.employer.create({
       data: {
@@ -86,6 +88,13 @@ export class AuthService {
         active: true,
       },
     })
+
+    // Register a platform-relayed employer identity on Soroban.
+    try {
+      await new BlockchainService().initialiseEmployer(walletAddress)
+    } catch (err) {
+      log.error({ err, employerId: emp.id }, "Failed to initialise employer on Soroban")
+    }
 
     // Fire & forget admin alert
     this.emailService

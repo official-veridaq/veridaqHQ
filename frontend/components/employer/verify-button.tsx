@@ -4,7 +4,7 @@ import { useAuth } from "@/lib/auth"
 import { toast } from "@/components/ui/toast"
 import { CreditPurchaseModal } from "./credit-purchase-modal"
 import { motion } from "framer-motion"
-import { Loader2, CheckCircle2, XCircle, FileText, Sparkles, AlertTriangle } from "lucide-react"
+import { Loader2, CheckCircle2, XCircle, FileText, Sparkles, AlertTriangle, Clock } from "lucide-react"
 import { useEffect, useState } from "react"
 
 type Institution = {
@@ -14,7 +14,14 @@ type Institution = {
   claims: { id: string; label: string; claimCode: number; threshold: number }[]
 }
 
-type Result = { id: string; status: string; result: string | null }
+type Result = {
+  id: string
+  status: string
+  result: string | null
+  claimType: number
+  courseName?: string | null
+  verificationMethod?: string
+}
 
 export function VerifyButton({ onComplete }: { onComplete(): void }) {
   const { user } = useAuth()
@@ -52,8 +59,30 @@ export function VerifyButton({ onComplete }: { onComplete(): void }) {
   const claims = inst?.claims ?? []
   const totalAvailable = freeRemaining + credits
 
+  function consumeDisplayedCredit() {
+    if (freeRemaining > 0) {
+      setFreeRemaining((current) => Math.max(0, current - 1))
+    } else {
+      setCredits((current) => Math.max(0, current - 1))
+    }
+  }
+
+  async function refreshCredits() {
+    try {
+      const { data } = await api.get("/payment/info")
+      setFreeRemaining(data.freeRemaining ?? 0)
+      setCredits(data.credits ?? 0)
+    } catch {
+      // Keep the current display if the balance refresh is temporarily unavailable.
+    }
+  }
+
   async function handleVerify() {
     if (!selectedInst || !matric) return
+    if (claimType === 6 && !courseName.trim()) {
+      setError("Enter the course name for manual institution review.")
+      return
+    }
 
     if (totalAvailable <= 0) {
       setShowPurchase(true)
@@ -69,8 +98,23 @@ export function VerifyButton({ onComplete }: { onComplete(): void }) {
         matricNumber: matric,
         claimType,
         threshold,
-        courseName: claimType === 6 ? courseName : undefined,
+        courseName: claimType === 6 ? courseName.trim() : undefined,
       })
+      consumeDisplayedCredit()
+
+      if (data.status === "AWAITING_INSTITUTION") {
+        setLoading(false)
+        setResult({
+          id: data.requestId,
+          status: data.status,
+          result: null,
+          claimType,
+          courseName: claimType === 6 ? courseName.trim() : null,
+          verificationMethod: "MANUAL_INSTITUTION_REVIEW",
+        })
+        onComplete()
+        return
+      }
 
       setProcessing(true)
       setLoading(false)
@@ -86,11 +130,10 @@ export function VerifyButton({ onComplete }: { onComplete(): void }) {
           onComplete()
           if (r.result === "VERIFIED") {
             toast.success("Credential verified!")
-            setFreeRemaining((prev) => Math.max(0, prev - 1))
-            setCredits((prev) => Math.max(0, prev - 1))
           } else {
             toast.error("Credential not satisfied")
           }
+          void refreshCredits()
         }
         if (attempts > 20) {
           clearInterval(poll)
@@ -228,7 +271,9 @@ export function VerifyButton({ onComplete }: { onComplete(): void }) {
           <Loader2 className="text-accent h-5 w-5 animate-spin" />
           <div>
             <p className="text-foreground text-sm font-medium">Verifying Credential...</p>
-            <p className="text-muted text-xs">Generating zero-knowledge proof</p>
+            <p className="text-muted text-xs">
+              {claimType === 6 ? "Waiting for institution review" : "Generating zero-knowledge proof"}
+            </p>
           </div>
         </motion.div>
       )}
@@ -245,39 +290,57 @@ export function VerifyButton({ onComplete }: { onComplete(): void }) {
 
       {result && (
         <motion.div
-          className={`rounded-lg px-4 py-3 text-sm font-medium ${result.result === "VERIFIED" ? "bg-accent-muted text-accent border-accent/20 border" : "bg-error-bg text-error border-error/20 border"}`}
+          className={`rounded-lg border px-4 py-3 text-sm font-medium ${result.status === "AWAITING_INSTITUTION" ? "border-orange-400/20 bg-orange-400/10 text-orange-400" : result.result === "VERIFIED" ? "bg-accent-muted text-accent border-accent/20" : "bg-error-bg text-error border-error/20"}`}
           initial={{ opacity: 0, y: 10 }}
           animate={{ opacity: 1, y: 0 }}
         >
           <div className="flex items-center gap-2">
-            {result.result === "VERIFIED" ? (
+            {result.status === "AWAITING_INSTITUTION" ? (
+              <Clock className="h-5 w-5" />
+            ) : result.result === "VERIFIED" ? (
               <CheckCircle2 className="h-5 w-5" />
             ) : (
               <XCircle className="h-5 w-5" />
             )}
             <span>
-              {result.result === "VERIFIED"
-                ? "Verified: claim is satisfied."
-                : `Not satisfied: ${result.result?.replace(/_/g, " ")}`}
+              {result.status === "AWAITING_INSTITUTION"
+                ? `Sent to the institution for manual review${result.courseName ? ` of ${result.courseName}` : " of this claim"}. Check Verification History for the decision.`
+                : result.result === "VERIFIED"
+                  ? result.verificationMethod === "MANUAL_INSTITUTION_REVIEW"
+                    ? result.courseName
+                      ? `Approved: ${result.courseName} was confirmed by the institution.`
+                      : "Approved by the institution after manual review."
+                    : result.verificationMethod === "MOCK_DEMO"
+                      ? "Demo result (mock mode; no zero-knowledge proof was submitted)."
+                      : "Verified: claim is satisfied."
+                  : `Not satisfied: ${result.result?.replace(/_/g, " ")}`}
             </span>
           </div>
-          <div className="mt-3">
-            <button
-              onClick={() =>
-                downloadReport(result.id).catch(() => toast.error("Failed to download report"))
-              }
-              className="btn-ghost inline-flex items-center gap-1 text-xs"
-            >
-              <FileText className="h-3 w-3" /> Download PDF report
-            </button>
-          </div>
+          {result.status !== "AWAITING_INSTITUTION" && (
+            <div className="mt-3">
+              <button
+                onClick={() =>
+                  downloadReport(result.id).catch(() => toast.error("Failed to download report"))
+                }
+                className="btn-ghost inline-flex items-center gap-1 text-xs"
+              >
+                <FileText className="h-3 w-3" /> Download PDF report
+              </button>
+            </div>
+          )}
         </motion.div>
       )}
 
       <button
         className={`btn-primary justify-center disabled:opacity-50 ${totalAvailable <= 0 ? "border-error/50 bg-error-bg text-error hover:bg-error/20 border" : ""}`}
         onClick={totalAvailable <= 0 ? () => setShowPurchase(true) : handleVerify}
-        disabled={loading || processing || !selectedInst || !matric}
+        disabled={
+          loading ||
+          processing ||
+          !selectedInst ||
+          !matric ||
+          (claimType === 6 && !courseName.trim())
+        }
       >
         {totalAvailable <= 0 ? (
           <span className="inline-flex items-center gap-2">

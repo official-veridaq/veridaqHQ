@@ -6,7 +6,7 @@ import { config } from "../config/index.js"
 import { InstitutionService } from "../services/institution.service.js"
 import { BatchQueue } from "../workers/batch.queue.js"
 
-const claimBody = z.object({
+const claimBodyBase = z.object({
   label: z.string().min(3).max(100),
   claimCode: z.number().int().min(1).max(6),
   threshold: z.number().int().min(0).max(500).default(0),
@@ -14,6 +14,17 @@ const claimBody = z.object({
   active: z.boolean().optional(),
   description: z.string().optional(),
 })
+const claimBody = claimBodyBase.superRefine((data, ctx) => {
+  if (data.claimCode === 6 && data.reviewType === "AUTO") {
+    ctx.addIssue({
+      code: z.ZodIssueCode.custom,
+      path: ["reviewType"],
+      message: "Course-specific claims must use manual institution review",
+    })
+  }
+})
+
+const claimUpdateBody = claimBodyBase.partial()
 
 const revokeBody = z.object({
   nullifier: z.string().regex(/^0x[0-9a-fA-F]{64}$/, "Invalid nullifier format"),
@@ -139,6 +150,7 @@ export const institutionRoutes: FastifyPluginAsync = async (app) => {
       const body = claimBody.parse(req.body)
       const institutionId = req.jwtPayload.sub
       const claim = await instSvc.createClaim(institutionId, body)
+      if ("error" in claim) return rep.code(400).send({ error: claim.error })
       return rep.code(201).send(claim)
     } catch (err: unknown) {
       if (err instanceof z.ZodError) {
@@ -164,7 +176,7 @@ export const institutionRoutes: FastifyPluginAsync = async (app) => {
 
   app.patch("/claims/:id", async (req, rep) => {
     const { id } = req.params as { id: string }
-    const body = claimBody.partial().parse(req.body)
+    const body = claimUpdateBody.parse(req.body)
     const updateData = {
       ...(body.label ? { label: body.label } : {}),
       ...(typeof body.claimCode === "number" ? { claimCode: body.claimCode } : {}),
@@ -175,6 +187,7 @@ export const institutionRoutes: FastifyPluginAsync = async (app) => {
     }
     const claim = await instSvc.updateClaim(id, req.jwtPayload.sub, updateData)
     if (!claim) return rep.code(404).send({ error: "Claim not found" })
+    if ("error" in claim) return rep.code(400).send({ error: claim.error })
     return claim
   })
 
@@ -194,7 +207,10 @@ export const institutionRoutes: FastifyPluginAsync = async (app) => {
   app.post("/verifications/:id/approve", async (req, rep) => {
     const { id } = req.params as { id: string }
     const result = await instSvc.approveVerification(id, req.jwtPayload.sub)
-    if (!result.ok) return rep.code(400).send({ error: result.error })
+    if (!result.ok) {
+      const status = result.error?.startsWith("Unable to confirm") ? 503 : 400
+      return rep.code(status).send({ error: result.error })
+    }
     return { ok: true }
   })
 

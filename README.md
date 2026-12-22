@@ -72,7 +72,7 @@
 
 VERIDAQ solves a fundamental problem in credential verification: how can an employer verify an applicant's academic claims without the applicant surrendering their personal data and without the institution manually responding to every verification request?
 
-The answer is Zero-Knowledge Proofs. Institutions register cryptographic commitments on the Stellar blockchain. When an employer needs to verify a claim, the system generates a Groth16 proof that the credential meets specific criteria (minimum CGPA, degree class, graduation year) without revealing the underlying data. The proof is verified on-chain against the stored commitment.
+The answer is Zero-Knowledge Proofs for supported academic claims. Institutions register cryptographic commitments on the Stellar blockchain. When an employer requests an automated claim, the system generates a Groth16 proof for supported criteria (graduation-year validity, degree classification, or a CGPA threshold) without revealing the underlying data. The proof is verified against the stored commitment. Course-completion claims are handled separately through an explicit institution review and are not represented as automated ZK proofs.
 
 ---
 
@@ -84,7 +84,7 @@ The platform consists of four main components:
 A Groth16 verifier contract deployed on Stellar Soroban testnet. It stores verification keys and verifies Groth16 proofs with four public signals: commitment, nullifier, claim type, and threshold. The contract is written in Rust using the Soroban SDK.
 
 **Zero-Knowledge Circuit (Circom)**
-A Circom 2 circuit that handles six claim types: CGPA minimum, degree class minimum, graduation year range, course of study match, institution accreditation, and cumulative credit threshold. The circuit uses Poseidon hashing and produces Groth16 proofs via SnarkJS.
+A Circom 2 circuit for five automated claim predicates: valid graduation year, minimum degree classification, first-class classification, and CGPA threshold checks. Course completion is a sixth platform claim code, but it is institution-reviewed manually. The circuit's private course marker is not bound to a requested course name, so course claims are excluded from automated ZK verification. The circuit uses Poseidon hashing and produces Groth16 proofs via SnarkJS.
 
 **Backend (Fastify)**
 A Node.js API built with Fastify 5 that orchestrates the entire verification flow. It handles institution and employer management, batch credential uploads, proof generation, on-chain verification, and billing. Uses Prisma ORM with PostgreSQL and BullMQ for background job processing.
@@ -107,28 +107,29 @@ Three separate portals for institutions, employers, and platform administrators.
 
 ### Credential Verification
 
-1. Employer submits a verification request (institution, matriculation number, claim type, threshold value)
+1. Employer submits a verification request (institution, matriculation number, claim type, threshold value, and a course name for manual course-completion review)
 2. Backend looks up the credential by matriculation number
-3. Decrypts the credential data using the institution's stored secret key
-4. Generates a Groth16 proof via SnarkJS fullProve using the circuit
-5. Submits the proof to the Soroban verifier contract on Stellar testnet
-6. If the proof verifies, the result is stored as VERIFIED
-7. Both institution and employer can see the verification result
+3. Checks that the credential is active and has not been revoked on-chain
+4. For supported automated claims (codes 1–5), generates a Groth16 proof via SnarkJS and submits it to the Soroban verifier contract
+5. For course-completion claims (code 6), queues the named course for explicit institution review; the resulting attestation is not labelled as a ZK proof
+6. Stores the decision and exposes a safe verification history to the employer
+7. Provides a report that distinguishes cryptographic verification from manual institutional attestation
 
 ---
 
 ## Repository Layout
 
 ```
-veridaq/
-  packages/
-    contracts/          Soroban Rust contract
-    circuits/           Circom 2 circuit
-    backend/            Fastify API
-    frontend/           Next.js App Router
-    extension/          Chrome extension
-  docker-compose.yml
-  package.json
+veridaqHQ/
+  contracts/            Soroban Rust contracts
+  circuits/             Circom 2 circuit and proving artifacts (generated)
+  backend/              Fastify API, Prisma schema and workers
+  frontend/             Next.js App Router and portals
+  extension/            Browser extension
+  docs/                 Setup and deployment guides
+  docker-compose.yml    PostgreSQL and Redis
+  start.sh              One-command local development launcher
+  package.json          pnpm workspace
 ```
 
 ---
@@ -155,6 +156,8 @@ veridaq/
 
 ## Getting Started
 
+For a one-command local setup, see [docs/LOCAL_SETUP.md](docs/LOCAL_SETUP.md) and run `bash start.sh` from the repository root. The script starts the full Docker Compose stack in local mock-blockchain mode; it does not deploy Soroban contracts.
+
 ### Prerequisites
 
 | Tool           | Version       | Purpose                              |
@@ -167,208 +170,32 @@ veridaq/
 | Circom 2       | 2.0.8+        | ZKP circuit compilation (optimistic) |
 | Freighter      | Latest        | Stellar wallet browser extension     |
 
-### Quick Start (Local Development — No Blockchain Required)
+### Quick Start (One Command)
 
-This path uses the mock blockchain — every Stellar call returns a safe default.
-No RPC endpoint, no wallet, no XLM needed.
-
-```bash
-# 1. Clone
-git clone git@github.com:official-veridaq/veridaqHQ.git
-cd veridaq
-
-# 2. Install dependencies
-pnpm install
-
-# 3. Start infra (PostgreSQL + Redis)
-docker compose up -d
-
-# 4. Copy env and enable mock blockchain
-cp .env.example .env
-# Edit .env: set USE_MOCK_BLOCKCHAIN=true
-# This makes every blockchain call return a mock value.
-# All other vars can stay at defaults (except JWT_SECRET / ENCRYPTION_KEY).
-
-# 5. Database
-pnpm db:migrate
-pnpm db:seed
-
-# 6. Start backend
-pnpm dev:backend     # → http://localhost:4000
-
-# 7. Start frontend (separate terminal)
-pnpm dev:frontend    # → http://localhost:3000
-
-# 8. Log in with seeded credentials (see below)
-```
-
-### Full Setup (Real Stellar Testnet — With On-Chain Transactions)
-
-#### Step 1 — Clone & Install
+Requirements: Node.js 22+, pnpm 9+, Docker with Compose v2, and OpenSSL.
 
 ```bash
-git clone git@github.com:official-veridaq/veridaqHQ.git
-cd veridaq
-pnpm install
+git clone https://github.com/trinnode/veridaqHQ.git
+cd veridaqHQ
+bash start.sh
 ```
 
-#### Step 2 — Start Infrastructure
+On first run, `start.sh` creates a private local `.env`, generates development secrets, enables mock blockchain mode, installs dependencies, starts PostgreSQL and Redis, generates Prisma, applies the schema, seeds demo accounts, and launches both applications. It does not require circuit artifacts, a Stellar wallet, or testnet XLM. See [the full local setup guide](docs/LOCAL_SETUP.md) for troubleshooting and real testnet setup.
 
-```bash
-docker compose up -d
-docker compose ps          # Both postgres + redis should show "healthy"
-```
+### Real Stellar Testnet Setup
 
-#### Step 3 — Configure Environment
+The default `bash start.sh` flow is intentionally local and uses mock blockchain mode. It does not deploy contracts or submit Stellar transactions.
 
-```bash
-cp .env.example .env
-```
+For a real Stellar testnet deployment, use the maintained [local setup and contract redeployment guide](docs/LOCAL_SETUP.md). It explains how to generate a private admin identity, compile the circuits, deploy all three Soroban contracts, register the real Groth16 verification key, and configure the new contract IDs. Do not reuse old contract IDs or placeholder verification-key hashes.
 
-Fill in the following variables in `.env`:
+## Trust and Verification Model
 
-| Variable                    | Value / How to Get                  |
-| --------------------------- | ----------------------------------- |
-| `JWT_SECRET`                | `openssl rand -base64 64`           |
-| `REFRESH_SECRET`            | `openssl rand -base64 64`           |
-| `ENCRYPTION_KEY`            | `openssl rand -hex 32`              |
-| `USE_MOCK_BLOCKCHAIN`       | `false`                             |
-| `PLATFORM_ADMIN_SECRET_KEY` | Your Stellar secret key (see below) |
-| `PLATFORM_ADMIN_PUBLIC_KEY` | Corresponding public key            |
-
-**Generate a Stellar admin keypair:**
-
-```bash
-stellar keys generate veridaq-admin
-stellar keys show veridaq-admin
-# Copy the secret key → PLATFORM_ADMIN_SECRET_KEY
-# Copy the public key  → PLATFORM_ADMIN_PUBLIC_KEY
-```
-
-Or derive from an existing 24-word mnemonic:
-
-```bash
-node -e "
-const { Keypair } = require('@stellar/stellar-sdk');
-// In production, never hardcode mnemonics — use a .env secret
-const mnemonic = 'your twenty four word mnemonic phrase goes here ...';
-const kp = Keypair.fromMnemonic(mnemonic);
-console.log('Secret:', kp.secret());
-console.log('Public:', kp.publicKey());
-"
-```
-
-**Fund the account on testnet** (needs XLM for contract fees):
-
-```bash
-curl -X POST "https://friendbot.stellar.org?addr=$(grep PLATFORM_ADMIN_PUBLIC_KEY .env | cut -d= -f2)"
-```
-
-#### Step 4 — Run Database Migrations
-
-```bash
-pnpm db:migrate
-pnpm db:seed
-```
-
-The seed script creates three test accounts and prints confirmation lines.
-
-#### Step 5 — Deploy Contracts (Only If Starting Fresh)
-
-The following contracts have been pre-deployed on Stellar Soroban testnet with the **existing admin keypair**. If you are using a **different admin keypair**, you must redeploy them:
-
-**Institution Registry** — stores institution identities and KYC status
-**Credential Registry (Veridaq Core)** — stores credential commitments, handles batch registration, manages employer credits and verification fees
-**Groth16 Verifier** — verifies Groth16 ZK proofs on-chain
-
-```bash
-# Build WASM
-cd contracts/groth16-verifier
-cargo build --target wasm32-unknown-unknown --release
-cd ../veridaq-core
-cargo build --target wasm32-unknown-unknown --release
-cd ../institution-registry
-cargo build --target wasm32-unknown-unknown --release
-cd ../..
-
-# Deploy all three
-INST_REG=$(stellar contract deploy \
-  --wasm contracts/target/wasm32v1-none/release/institution_registry.wasm \
-  --source veridaq-admin --network testnet)
-
-CORE_REG=$(stellar contract deploy \
-  --wasm contracts/target/wasm32v1-none/release/veridaq_core.wasm \
-  --source veridaq-admin --network testnet)
-
-ZK_VER=$(stellar contract deploy \
-  --wasm contracts/target/wasm32v1-none/release/groth16_verifier.wasm \
-  --source veridaq-admin --network testnet)
-
-# Initialize each contract
-ADMIN=$(grep PLATFORM_ADMIN_PUBLIC_KEY .env | cut -d= -f2)
-
-stellar contract invoke --id $INST_REG --source veridaq-admin --network testnet -- \
-  initialize --admin $ADMIN
-
-stellar contract invoke --id $ZK_VER --source veridaq-admin --network testnet -- \
-  initialize --admin $ADMIN
-
-stellar contract invoke --id $CORE_REG --source veridaq-admin --network testnet -- \
-  initialize \
-  --admin $ADMIN \
-  --institution_registry $INST_REG \
-  --groth16_verifier $ZK_VER \
-  --verifier_vk_hash 0000000000000000000000000000000000000000000000000000000000000001 \
-  --xlm_asset $ADMIN
-
-# Fill .env with deployed IDs
-echo "
-INSTITUTION_REGISTRY_ID=$INST_REG
-CREDENTIAL_REGISTRY_ID=$CORE_REG
-REVOCATION_REGISTRY_ID=$CORE_REG
-ZK_VERIFIER_ID=$ZK_VER
-" >> .env
-```
-
-**Pre-deployed contract IDs** (current admin keypair):
-
-| Contract             | Address                                                    |
-| -------------------- | ---------------------------------------------------------- |
-| Institution Registry | `CDX674MGO7EAYPFIRGWZEXDN2JTVUT2GMSJQA5DFKGCEIIATG2MOAALW` |
-| Credential Registry  | `CD33Q52CNAQJGSDBOTSR2DYGEG4775SCLPHRGHLAXRAMAKAWRZQEDQB2` |
-| Groth16 Verifier     | `CDV5XY4N3E7NPEVHK7ZARVOYQJ4VF3VCYPR7NRX64JMGO74GHY54ZA24` |
-
-**Register the test institution on-chain** (required for batch upload):
-
-```bash
-INST_REG=CDX674MGO7EAYPFIRGWZEXDN2JTVUT2GMSJQA5DFKGCEIIATG2MOAALW
-ADMIN=$(grep PLATFORM_ADMIN_PUBLIC_KEY .env | cut -d= -f2)
-# left-padded hex of "futminna"
-INST_ID="0000000000000000000000000000000000000000000000006675746d696e6e61"
-
-stellar contract invoke --id $INST_REG --source veridaq-admin --network testnet -- \
-  register --caller $ADMIN --id $INST_ID \
-  --name "Federal University of Technology Minna" --admin_wallet $ADMIN
-```
-
-#### Step 6 — Circuit Setup (Optimistic — Uses Pre-Built Artifacts)
-
-The circuit artifacts (proving key, WASM, verification key) are gitignored.
-If they are missing, run:
-
-```bash
-pnpm circuit:compile
-pnpm circuit:setup
-```
-
-This downloads a ~230 MB Powers of Tau file, runs phase 2 setup, and exports:
-
-- `packages/circuits/build/credential_final.zkey` — proving key
-- `packages/circuits/build/credential_js/credential.wasm` — witness generator
-
-**Skip this step** if using mock blockchain (proof generation is not needed).
-
----
+- Institutions must be approved before they can issue credentials or review claims.
+- Credential payloads are encrypted off-chain. Commitments, nullifiers, verification outcomes, and revocation state are anchored through Stellar Soroban.
+- Supported automated claims use Groth16 proofs; employers receive the claim result rather than the underlying academic record.
+- Course-specific completion is routed to the issuing institution for manual review. It is recorded as an institution attestation, not misrepresented as a zero-knowledge proof.
+- On-chain writes use a platform relayer. Each employer receives a dedicated Stellar public identity; the platform admin signs the Soroban transaction and pays any network fee. This is a permissioned relayer model, not a self-custody wallet flow.
+- Paid credit top-ups and fiat/crypto settlement are disabled in this build until server-side settlement verification is implemented. Free verification credits are enforced by the backend.
 
 ## Running the Application
 
@@ -416,17 +243,13 @@ The frontend starts on port 3000. Three portals available:
 
 1. Login as **employer** (`firstbank@veridaq.xyz` / `Emp@2026!`)
 2. Go to **Verify** — submit institution, matric number, claim type, threshold
-3. Backend generates a Groth16 proof and calls the Soroban verifier
-4. Result shows **VERIFIED** or **CLAIM_NOT_SATISFIED**
-5. Click **Download PDF report** to get a signed PDF verification certificate
+3. Automated claims generate a Groth16 proof and submit a state-changing verification transaction to Soroban
+4. Course-specific claims are sent to the institution for manual review and are not labelled as zero-knowledge proofs
+5. The result identifies the verification method; download the PDF report for its audit record
 
-### Testing the Credits Purchase Flow
+### Payment availability
 
-1. Login as **employer**
-2. Click **Buy Credits** on the dashboard
-3. Select a credit pack
-4. Connect Freighter wallet (or use the fiat/card option)
-5. Credits are applied immediately after payment is recorded
+Paid credit packs, institution upgrades, deposits, and Crossmint settlement are currently disabled. Free verification credits are enforced by the backend. Client-supplied transaction hashes or payment-session IDs cannot grant credits.
 
 ---
 
@@ -435,8 +258,8 @@ The frontend starts on port 3000. Three portals available:
 ```bash
 pnpm lint           # ESLint — checks all TypeScript/TSX files
 pnpm typecheck      # TypeScript checks — both backend + frontend tsconfig
-pnpm test:backend   # Backend test suite (124 tests across 5+ suites)
-pnpm test:contracts # Rust contract tests (18 tests across 2 contracts)
+pnpm test:backend   # Backend Vitest suite
+pnpm test:contracts # Rust Soroban contract tests
 pnpm build:backend  # Production backend build (tsc)
 pnpm build:frontend # Production frontend build (next build)
 ```
@@ -445,11 +268,9 @@ pnpm build:frontend # Production frontend build (next build)
 
 ## Deployment
 
-1. Deploy the Soroban contract to Stellar testnet or mainnet
-2. Build and deploy the backend to your hosting provider
-3. Build and deploy the frontend to Vercel or your hosting provider
-4. Update .env with production values
-5. Run database migrations on the production database
+Deployment is deliberately separate from local startup. For a fresh Stellar testnet deployment, follow [the contract redeployment guide](docs/LOCAL_SETUP.md#redeploy-the-soroban-testnet-contracts), which deploys the three contracts, registers the actual Groth16 verification-key hash, and updates the local contract addresses. Never use a placeholder verification key or commit secrets.
+
+For the hosted application, configure the backend, PostgreSQL, Redis, and frontend with production secrets and the newly deployed contract IDs. Run database migrations before routing production traffic.
 
 ---
 
@@ -471,26 +292,15 @@ The backend resolves paths relative to the source file location. If you moved fi
 - `backend/src/assets/fonts/Orbitron-Variable.ttf`
 - `frontend/public/logo-white.png`
 - `frontend/public/logo-black.png`
-- `/usr/share/fonts/truetype/msttcorefonts/CAMBRIA.TTC` (install `msttcorefonts` if missing)
+- PDFKit's built-in Times-Roman font is used; no system Cambria font is required.
 
-### "Soroban simulation error" / on-chain call fails
+### Soroban verification fails
 
-1. Check that all contract IDs in `.env` match deployed contracts
-2. Ensure the admin keypair (`PLATFORM_ADMIN_SECRET_KEY`) owns the contracts or has permissions
-3. Verify the account has enough testnet XLM:
-   ```bash
-   curl "https://horizon-testnet.stellar.org/accounts/$PLATFORM_ADMIN_PUBLIC_KEY"
-   ```
-4. Re-register the test institution on-chain if using a new admin key:
-   ```bash
-   stellar contract invoke --id $INST_REG --source veridaq-admin --network testnet -- \
-     register --caller $ADMIN --id $INST_ID \
-     --name "Federal University of Technology Minna" --admin_wallet $ADMIN
-   ```
-
-### "Transaction Failed" when buying credits
-
-The frontend sends XLM amounts like `"0.01"` which caused a `BigInt` parse error in earlier versions. Ensure you're running the latest code from this branch.
+1. Confirm the deployed contract IDs and verification-key hash match the backend environment.
+2. Confirm `PLATFORM_ADMIN_SECRET_KEY` and `PLATFORM_ADMIN_PUBLIC_KEY` belong to the same funded testnet account.
+3. Confirm the employer's generated Stellar address has been initialised on the Soroban core contract.
+4. Check the backend logs for the transaction simulation or submission error.
+5. Follow the contract redeployment guide rather than invoking old contract IDs manually.
 
 ### "Batch validation fails — GraduationYear error"
 

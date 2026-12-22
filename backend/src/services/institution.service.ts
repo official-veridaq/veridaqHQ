@@ -1,7 +1,5 @@
 import { PrismaClient } from "@prisma/client"
 import pino from "pino"
-import { decrypt } from "../utils/crypto.js"
-import { hexToField } from "../utils/field.js"
 import { BlockchainService } from "./blockchain.service.js"
 
 const log = pino({ name: "institution-service" })
@@ -81,6 +79,9 @@ export class InstitutionService {
       description?: string | null | undefined
     }
   ) {
+    if (data.claimCode === 6 && data.reviewType !== "MANUAL") {
+      return { error: "Course-specific claims must use manual institution review" as const }
+    }
     return this.prisma.claimDefinition.create({
       data: {
         institutionId,
@@ -120,6 +121,18 @@ export class InstitutionService {
       description: string
     }>
   ) {
+    const existing = await this.prisma.claimDefinition.findFirst({
+      where: { id: claimId, institutionId },
+      select: { claimCode: true, reviewType: true },
+    })
+    if (!existing) return null
+
+    const nextClaimCode = data.claimCode ?? existing.claimCode
+    const nextReviewType = data.reviewType ?? existing.reviewType
+    if (nextClaimCode === 6 && nextReviewType === "AUTO") {
+      return { error: "Course-specific claims must use manual institution review" as const }
+    }
+
     const updateData: {
       label?: string
       claimCode?: number
@@ -194,9 +207,11 @@ export class InstitutionService {
         take: limit,
         select: {
           id: true,
+          employerId: true,
           status: true,
           result: true,
           claimType: true,
+          courseName: true,
           matricNumber: true,
           createdAt: true,
           completedAt: true,
@@ -219,10 +234,13 @@ export class InstitutionService {
         id: true,
         employerId: true,
         matricNumber: true,
+        courseName: true,
         claimType: true,
         threshold: true,
         institution: {
           select: {
+            active: true,
+            kycApproved: true,
             onChainId: true,
             publicKey: true,
             institutionKeyEncrypted: true,
@@ -238,6 +256,7 @@ export class InstitutionService {
             encryptedData: true,
             encryptedIv: true,
             encryptedTag: true,
+            status: true,
           },
         },
       },
@@ -246,50 +265,58 @@ export class InstitutionService {
     if (!request) {
       return { ok: false, error: "Verification request not found" }
     }
-
+    if (!request.institution.active || !request.institution.kycApproved) {
+      return { ok: false, error: "Institution is not active and approved for verification" }
+    }
     if (!request.credential) {
       return { ok: false, error: "Verification request has no linked credential" }
     }
-
-    await this.prisma.verificationRequest.update({
-      where: { id: request.id },
-      data: { status: "PROCESSING" },
-    })
-
-    if (
-      !request.institution.institutionKeyEncrypted ||
-      !request.institution.institutionKeyIv ||
-      !request.institution.institutionKeyTag
-    ) {
-      return { ok: false, error: "Institution key missing" }
+    if (request.credential.status !== "ACTIVE") {
+      return { ok: false, error: "Credential is no longer active" }
+    }
+    if (request.claimType === 6 && !request.courseName) {
+      return { ok: false, error: "Course name is missing from this manual review request" }
     }
 
-    const institutionKeyHex = decrypt(
-      request.institution.institutionKeyEncrypted,
-      request.institution.institutionKeyIv,
-      request.institution.institutionKeyTag
-    )
-    const institutionKey = hexToField(institutionKeyHex).toString()
+    try {
+      if (await this.blockchainSvc.isRevoked(request.credential.nullifier)) {
+        return { ok: false, error: "Credential has been revoked on-chain" }
+      }
+    } catch (err) {
+      log.error({ err, requestId }, "Unable to recheck revocation before manual approval")
+      return { ok: false, error: "Unable to confirm credential revocation status. Retry later." }
+    }
 
-    const { VerificationService: VS } = await import("./verification.service.js")
-    const verifySvc = new VS(this.prisma, this.blockchainSvc)
+    const reviewedAt = new Date()
+    const updated = await this.prisma.verificationRequest.updateMany({
+      where: {
+        id: request.id,
+        institutionId,
+        status: "AWAITING_INSTITUTION",
+      },
+      data: {
+        status: "COMPLETED",
+        result: "VERIFIED",
+        proofJson: JSON.stringify({
+          method: "MANUAL_INSTITUTION_REVIEW",
+          decision: "APPROVED",
+          reviewedBy: institutionId,
+          reviewedAt: reviewedAt.toISOString(),
+          courseName: request.courseName,
+        }),
+        completedAt: reviewedAt,
+      },
+    })
 
-    void verifySvc
-      .runProofGeneration(request.id, request.credential, institutionKey, {
-        employerId: request.employerId,
-        institutionOnChainId: request.institution.onChainId,
-        matricNumber: request.matricNumber,
-        claimType: request.claimType,
-        threshold: request.threshold,
-      })
-      .catch((error: unknown) => {
-        log.error({ error, requestId }, "Manual verification approval proof generation failed")
-      })
+    if (updated.count === 0) {
+      return { ok: false, error: "Verification request has already been reviewed" }
+    }
 
     return { ok: true }
   }
 
   async declineVerification(requestId: string, institutionId: string) {
+    const reviewedAt = new Date()
     const updated = await this.prisma.verificationRequest.updateMany({
       where: {
         id: requestId,
@@ -298,13 +325,19 @@ export class InstitutionService {
       },
       data: {
         status: "COMPLETED",
-        result: "RECORD_NOT_FOUND",
-        completedAt: new Date(),
+        result: "CLAIM_NOT_SATISFIED",
+        proofJson: JSON.stringify({
+          method: "MANUAL_INSTITUTION_REVIEW",
+          decision: "DECLINED",
+          reviewedBy: institutionId,
+          reviewedAt: reviewedAt.toISOString(),
+        }),
+        completedAt: reviewedAt,
       },
     })
 
     if (updated.count === 0) {
-      return { ok: false, error: "Verification request not found" }
+      return { ok: false, error: "Verification request not found or already reviewed" }
     }
 
     return { ok: true }

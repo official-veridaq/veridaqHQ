@@ -13,8 +13,9 @@ beforeAll(async () => {
   prisma = new PrismaClient()
   try {
     await prisma.$connect()
-  } catch {
-    // Database not available — tests that need it will be skipped.
+  } catch (err) {
+    if (process.env.CI === "true") throw err
+    // Database not available — local database-dependent tests may be skipped.
   }
 })
 

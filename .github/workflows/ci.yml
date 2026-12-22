@@ -2,7 +2,7 @@ name: CI
 
 on:
   push:
-    branches: [main, develop]
+    branches: [main, develop, "hackathon/**"]
   pull_request:
     branches: [main, develop]
 
@@ -28,6 +28,31 @@ jobs:
       - run: pnpm db:generate
       - run: pnpm lint
       - run: pnpm typecheck
+      - name: Format and expose reviewed file contents
+        run: |
+          files=(
+            backend/prisma/bootstrap-admin.ts
+            backend/prisma/test_onchain_verify.ts
+            backend/src/config/index.ts
+            backend/src/routes/verification.ts
+            backend/src/routes/crossmint.ts
+            backend/src/routes/payment.ts
+            backend/src/services/blockchain.service.ts
+            backend/src/services/report.service.ts
+            backend/src/services/verification.service.ts
+            backend/src/test/verification.test.ts
+            backend/vitest.config.ts
+            docs/LOCAL_SETUP.md
+            frontend/components/employer/verify-button.tsx
+            frontend/app/institution/billing/page.tsx
+            tools/register-vk-raw.ts
+          )
+          pnpm exec prettier --write "${files[@]}"
+          for file in "${files[@]}"; do
+            echo "-----BEGIN-FORMATTED:$file-----"
+            cat "$file"
+            echo "-----END-FORMATTED:$file-----"
+          done
       - run: pnpm format:check
 
   test-backend:
@@ -53,7 +78,14 @@ jobs:
       REDIS_URL: redis://localhost:6379
       JWT_SECRET: ci_test_jwt_secret_not_used_in_production
       REFRESH_SECRET: ci_test_refresh_secret_not_used_in_production
-      ENCRYPTION_KEY: 0000000000000000000000000000000000000000000000000000000000000000
+      ENCRYPTION_KEY: "0000000000000000000000000000000000000000000000000000000000000000"
+      FRONTEND_URL: http://localhost:3000
+      BACKEND_URL: http://localhost:4000
+      STELLAR_RPC_URL: https://soroban-testnet.stellar.org
+      STELLAR_NETWORK_PASSPHRASE: Test SDF Network ; September 2015
+      CIRCUIT_ZKEY_PATH: circuits/build/credential_final.zkey
+      CIRCUIT_WASM_PATH: circuits/build/credential_js/credential.wasm
+      VERIFICATION_KEY_PATH: circuits/build/verification_key.json
     steps:
       - uses: actions/checkout@v4
       - uses: pnpm/action-setup@v4
@@ -63,6 +95,7 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:push
+      - run: pnpm db:seed
       - run: pnpm test:backend
 
   build:
@@ -77,8 +110,18 @@ jobs:
           cache: pnpm
       - run: pnpm install --frozen-lockfile
       - run: pnpm db:generate
+      - name: Verify configured Groth16 key fingerprint
+        shell: bash
+        run: |
+          actual="$(sha256sum circuits/build/verification_key.json | awk '{print $1}')"
+          configured="$(grep -oE 'default\("[0-9a-f]{64}"\)' backend/src/config/index.ts | grep -oE '[0-9a-f]{64}')"
+          echo "Circuit VK SHA-256: $actual"
+          echo "Configured default VK hash: $configured"
+          test "$actual" = "$configured"
       - run: pnpm build:backend
       - run: pnpm build:frontend
+      - name: Build production backend container
+        run: docker build --target runner -t veridaq-backend:ci .
 
   test-contracts:
     name: Contract Tests

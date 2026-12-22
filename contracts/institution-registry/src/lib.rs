@@ -11,6 +11,7 @@ pub enum InstitutionError {
     NotFound = 2,
     NotActive = 3,
     Unauthorized = 4,
+    InvalidAmount = 5,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -182,6 +183,15 @@ impl InstitutionRegistry {
     }
 
     pub fn add_earnings(env: Env, id: BytesN<32>, amount: i128) -> Result<(), InstitutionError> {
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(InstitutionError::Unauthorized)?;
+        admin.require_auth();
+        if amount <= 0 {
+            return Err(InstitutionError::InvalidAmount);
+        }
         let mut inst: Institution = env
             .storage()
             .persistent()
@@ -214,6 +224,16 @@ impl InstitutionRegistry {
             .instance()
             .get(&DataKey::Admin)
             .ok_or(InstitutionError::NotFound)
+    }
+
+    /// Returns the authorised payout wallet for an institution.
+    pub fn get_wallet(env: Env, id: BytesN<32>) -> Address {
+        let institution: Institution = env
+            .storage()
+            .persistent()
+            .get(&DataKey::Institution(id))
+            .unwrap();
+        institution.wallet
     }
 
     pub fn get_all_ids(env: Env) -> Vec<BytesN<32>> {

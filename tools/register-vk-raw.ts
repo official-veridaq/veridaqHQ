@@ -1,22 +1,23 @@
 /**
- * Registers the Groth16 VK on the verifier contract using register_vk_raw.
- * Run from workspace root:
- *   ADMIN_SECRET="$(grep PLATFORM_ADMIN_SECRET_KEY .env | cut -d= -f2)" npx tsx tools/register-vk-raw.ts
+ * Registers the real Circom Groth16 verification key on the configured
+ * Soroban verifier contract. Requires a Stellar CLI identity in the local
+ * key store; no secret key is read from or written to this script.
  *
- * Uses CAP-74/EIP-197 byte encoding for G2 points.
+ * Required: ZK_VERIFIER_ID
+ * Optional: STELLAR_SOURCE, STELLAR_RPC_URL, STELLAR_NETWORK_PASSPHRASE, VK_HASH
  */
-import { readFileSync, createHash } from "crypto"
-import { execSync } from "child_process"
-
-const VERIFIER_ID = "CDV5XY4N3E7NPEVHK7ZARVOYQJ4VF3VCYPR7NRX64JMGO74GHY54ZA24"
+import { readFileSync } from "node:fs"
+import { createHash } from "node:crypto"
+import { execFileSync } from "node:child_process"
+import { Keypair } from "@stellar/stellar-sdk"
 
 function g1Hex(x: string, y: string): string {
   return BigInt(x).toString(16).padStart(64, "0") + BigInt(y).toString(16).padStart(64, "0")
 }
 
 function g2Hex(coords: string[][]): string {
-  // SnarkJS G2 format: [[x_re, x_im], [y_re, y_im], [1, 0]]
-  // CAP-74/EIP-197 format: x_c1 || x_c0 || y_c1 || y_c0 = x_im || x_re || y_im || y_re
+  // SnarkJS: [[x_re, x_im], [y_re, y_im], [1, 0]]
+  // CAP-74/EIP-197: x_c1 || x_c0 || y_c1 || y_c0
   return (
     BigInt(coords[0][1]).toString(16).padStart(64, "0") +
     BigInt(coords[0][0]).toString(16).padStart(64, "0") +
@@ -26,50 +27,88 @@ function g2Hex(coords: string[][]): string {
 }
 
 function main() {
-  const vkPath = process.argv[2] || "circuits/build/verification_key.json"
-  const vkJson = JSON.parse(readFileSync(vkPath, "utf8"))
+  const verifierId = process.env.ZK_VERIFIER_ID
+  const source = process.env.STELLAR_SOURCE ?? "veridaq-admin"
+  const adminSecret = process.env.PLATFORM_ADMIN_SECRET_KEY
+  if (!adminSecret) throw new Error("PLATFORM_ADMIN_SECRET_KEY is required.")
+  const args = process.argv.slice(2)
+  const validateOnly = args.includes("--validate-only")
+  const rpcUrl = process.env.STELLAR_RPC_URL ?? "https://soroban-testnet.stellar.org"
+  const networkPassphrase =
+    process.env.STELLAR_NETWORK_PASSPHRASE ?? "Test SDF Network ; September 2015"
+  const vkPath = args.find((arg) => !arg.startsWith("--")) ?? "circuits/build/verification_key.json"
+  const vkText = readFileSync(vkPath, "utf8")
+  const vk = JSON.parse(vkText)
 
-  const alpha = g1Hex(vkJson.vk_alpha_1[0], vkJson.vk_alpha_1[1])
-  const beta = g2Hex(vkJson.vk_beta_2)
-  const gamma = g2Hex(vkJson.vk_gamma_2)
-  const delta = g2Hex(vkJson.vk_delta_2)
-  const ic = vkJson.IC.map((p: string[]) => g1Hex(p[0], p[1]))
+  if (vk.protocol !== "groth16" || vk.curve !== "bn128" || vk.nPublic !== 4) {
+    throw new Error("Expected a Groth16 BN254 verification key with exactly four public inputs.")
+  }
+  if (!Array.isArray(vk.IC) || vk.IC.length !== 5) {
+    throw new Error(`Expected five IC points for four public inputs; got ${vk.IC?.length}.`)
+  }
 
-  // Compute VK hash: keccak256 of the file contents
-  const vkJsonStr = readFileSync(vkPath, "utf8")
-  const vkHash = createHash("sha256").update(vkJsonStr).digest("hex")
+  const alpha = g1Hex(vk.vk_alpha_1[0], vk.vk_alpha_1[1])
+  const beta = g2Hex(vk.vk_beta_2)
+  const gamma = g2Hex(vk.vk_gamma_2)
+  const delta = g2Hex(vk.vk_delta_2)
+  const ic = vk.IC.map((point: string[]) => g1Hex(point[0], point[1]))
+  const computedHash = createHash("sha256").update(vkText).digest("hex")
+  const configuredHash = process.env.VK_HASH?.toLowerCase()
+  if (configuredHash && configuredHash !== computedHash) {
+    throw new Error(
+      `VK_HASH mismatch: configured ${configuredHash}, computed ${computedHash}. Update backend VK_HASH to the computed value.`
+    )
+  }
 
-  console.log("VK hash:", vkHash)
-  console.log("Alpha:", alpha)
-  console.log("Beta:", beta.slice(0, 64) + "...")
-  console.log("Gamma:", gamma.slice(0, 64) + "...")
-  console.log("Delta:", delta.slice(0, 64) + "...")
-  console.log("IC count:", ic.length)
+  const adminKey = execFileSync("stellar", ["keys", "address", source], {
+    encoding: "utf8",
+  }).trim()
+  if (!/^G[A-Z2-7]{55}$/.test(adminKey)) {
+    throw new Error("Stellar CLI returned an invalid admin public key.")
+  }
+  if (Keypair.fromSecret(adminSecret).publicKey() !== adminKey) {
+    throw new Error("PLATFORM_ADMIN_SECRET_KEY does not match the selected Stellar CLI identity.")
+  }
 
-  const lines = [
-    "#!/usr/bin/env bash",
-    `VERIFIER_ID="${VERIFIER_ID}"`,
-    `ADMIN_KEY="$(stellar keys address veridaq-admin)"`,
-    "",
-    `stellar contract invoke \\`,
-    `  --id "$VERIFIER_ID" \\`,
-    `  --source-account veridaq-admin \\`,
-    `  --rpc-url https://soroban-testnet.stellar.org \\`,
-    `  --network-passphrase "Test SDF Network ; September 2015" \\`,
-    `  -- register_vk_raw \\`,
-    `  --caller "$ADMIN_KEY" \\`,
-    `  --vk_hash "${vkHash}" \\`,
-    `  --alpha "${alpha}" \\`,
-    `  --beta "${beta}" \\`,
-    `  --gamma "${gamma}" \\`,
-    `  --delta "${delta}" \\`,
-    `  --ic '${JSON.stringify(ic)}'`,
-  ]
+  console.info("Admin identity verified:", adminKey)
+  console.info("VK hash (SHA-256):", computedHash)
+  console.info("IC points:", ic.length)
+  if (validateOnly) return
+  if (!verifierId) throw new Error("ZK_VERIFIER_ID is required to register the VK.")
 
-  const fname = "/tmp/register-vk-cmd.sh"
-  require("fs").writeFileSync(fname, lines.join("\n"), "utf8")
-  execSync(`chmod +x "${fname}"`, { stdio: "inherit" })
-  execSync(fname, { stdio: "inherit" })
+  console.info("Verifier contract:", verifierId)
+  execFileSync(
+    "stellar",
+    [
+      "contract",
+      "invoke",
+      "--id",
+      verifierId,
+      "--source-account",
+      source,
+      "--rpc-url",
+      rpcUrl,
+      "--network-passphrase",
+      networkPassphrase,
+      "--",
+      "register_vk_raw",
+      "--caller",
+      adminKey,
+      "--vk_hash",
+      computedHash,
+      "--alpha",
+      alpha,
+      "--beta",
+      beta,
+      "--gamma",
+      gamma,
+      "--delta",
+      delta,
+      "--ic",
+      JSON.stringify(ic),
+    ],
+    { stdio: "inherit" }
+  )
 }
 
 main()

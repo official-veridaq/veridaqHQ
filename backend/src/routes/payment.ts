@@ -1,60 +1,17 @@
 import type { FastifyPluginAsync } from "fastify"
 import { z } from "zod"
-import { PaymentService, CREDIT_PACKS } from "../services/payment.service.js"
-
-const createPaymentSchema = z.object({
-  type: z.enum(["INSTITUTION_UPGRADE", "INSTITUTION_FUNDING", "EMPLOYER_TOPUP"]),
-  method: z.enum(["CRYPTO", "FIAT"]),
-  amount: z.string().min(1),
-  amountFiat: z.string().optional(),
-  fiatCurrency: z.string().optional(),
-  description: z.string().optional(),
-})
-
-const completeFiatSchema = z.object({
-  referenceId: z.string().min(1),
-  fiatProvider: z.string().min(1),
-  fiatSessionId: z.string().min(1),
-  amountFiat: z.string().min(1),
-  fiatCurrency: z.string().min(1),
-})
-
-const completeCryptoSchema = z.object({
-  referenceId: z.string().min(1),
-  txHash: z.string().min(1),
-})
+import { PaymentService } from "../services/payment.service.js"
 
 export const paymentRoutes: FastifyPluginAsync = async (app) => {
   const paymentSvc = new PaymentService(app.prisma)
 
   app.addHook("preHandler", app.requireAuth)
 
-  app.post("/create", async (req, rep) => {
-    const body = createPaymentSchema.parse(req.body)
-    const payerRole = req.jwtPayload.role as "INSTITUTION" | "EMPLOYER"
-
-    if (body.type === "INSTITUTION_UPGRADE" && payerRole !== "INSTITUTION") {
-      return rep.code(403).send({ error: "Only institutions can upgrade" })
-    }
-    if (body.type === "INSTITUTION_FUNDING" && payerRole !== "INSTITUTION") {
-      return rep.code(403).send({ error: "Only institutions can fund" })
-    }
-    if (body.type === "EMPLOYER_TOPUP" && payerRole !== "EMPLOYER") {
-      return rep.code(403).send({ error: "Only employers can top up" })
-    }
-
-    const payment = await paymentSvc.createPayment({
-      type: body.type as any,
-      method: body.method as any,
-      amountWei: body.amount,
-      amountFiat: body.amountFiat ?? null,
-      fiatCurrency: body.fiatCurrency ?? "USD",
-      payerId: req.jwtPayload.sub,
-      payerRole,
-      description: body.description ?? null,
+  app.post("/create", async (_req, rep) => {
+    return rep.code(503).send({
+      error:
+        "Paid verification packs are disabled until server-side payment settlement verification is configured.",
     })
-
-    return rep.code(201).send(payment)
   })
 
   app.get("/info", async (req) => {
@@ -89,13 +46,16 @@ export const paymentRoutes: FastifyPluginAsync = async (app) => {
     }
 
     return {
-      crossmintEnabled: Boolean(process.env.CROSSMINT_SERVER_API_KEY),
+      crossmintEnabled: false,
+      paymentsEnabled: false,
+      paymentNotice:
+        "Paid verification packs are temporarily unavailable. Existing free verification credits remain usable.",
       institutionOnChainId,
       institutionName,
       currentBalance,
       freeRemaining,
       credits,
-      creditPacks: CREDIT_PACKS,
+      creditPacks: [],
     }
   })
 
@@ -114,41 +74,30 @@ export const paymentRoutes: FastifyPluginAsync = async (app) => {
     const { referenceId } = req.params as { referenceId: string }
     const payment = await paymentSvc.getPayment(referenceId)
     if (!payment) return rep.code(404).send({ error: "Payment not found" })
-    if (payment.payerId !== req.jwtPayload.sub) {
+    if (payment.payerId !== req.jwtPayload.sub || payment.payerRole !== req.jwtPayload.role) {
       return rep.code(403).send({ error: "Access denied" })
     }
     return payment
   })
 
-  app.post("/complete/fiat", async (req, rep) => {
-    const body = completeFiatSchema.parse(req.body)
-    const result = await paymentSvc.completeFiatPayment(
-      body.referenceId,
-      body.fiatProvider,
-      body.fiatSessionId,
-      body.amountFiat,
-      body.fiatCurrency
-    )
-    if ("error" in result) {
-      return rep.code(400).send({ error: result.error })
-    }
-    return { completed: true }
+  app.post("/complete/fiat", async (_req, rep) => {
+    return rep.code(503).send({
+      error: "Fiat settlement is disabled until a verified payment-provider webhook is configured.",
+    })
   })
 
-  app.post("/complete/crypto", async (req, rep) => {
-    const body = completeCryptoSchema.parse(req.body)
-    const result = await paymentSvc.completeCryptoPayment(body.referenceId, body.txHash)
-    if ("error" in result) {
-      if (result.error === "NOT_FOUND") return rep.code(404).send({ error: "Payment not found" })
-      return rep.code(400).send({ error: result.error })
-    }
-    return { completed: true }
+  app.post("/complete/crypto", async (_req, rep) => {
+    return rep.code(503).send({
+      error: "Crypto settlement is disabled until the Stellar transaction is verified server-side.",
+    })
   })
 
   app.post("/fail", async (req, rep) => {
     const body = z.object({ referenceId: z.string().min(1) }).parse(req.body)
-    const result = await paymentSvc.failPayment(body.referenceId)
-    if ("error" in result) return rep.code(404).send({ error: "Payment not found" })
+    const payerRole = req.jwtPayload.role as "INSTITUTION" | "EMPLOYER"
+    const result = await paymentSvc.failPayment(body.referenceId, req.jwtPayload.sub, payerRole)
+    if ("error" in result)
+      return rep.code(404).send({ error: "Payment not found or no longer pending" })
     return { failed: true }
   })
 
