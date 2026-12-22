@@ -65,7 +65,7 @@ export class BlockchainService {
   }
 
   async isEmployerInitialised(_employerAddress: string): Promise<boolean> {
-    return false
+    return true
   }
 
   async getRemainingFreeVerifications(_employerAddress: string): Promise<number> {
@@ -77,6 +77,7 @@ export class BlockchainService {
   }
 
   async requestVerification(
+    _employerAddress: string,
     _institutionId: string,
     _nullifier: string,
     _claimType: number,

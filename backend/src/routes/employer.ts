@@ -36,10 +36,8 @@ export const employerRoutes: FastifyPluginAsync = async (app) => {
 
     return {
       ...emp,
-      freeVerificationsRemaining: Math.max(
-        Number(emp.freeVerificationsRemaining),
-        onChainVerifications
-      ),
+      freeVerificationsRemaining: Number(emp.freeVerificationsRemaining),
+      onChainFreeVerificationsRemaining: onChainVerifications,
     }
   })
 

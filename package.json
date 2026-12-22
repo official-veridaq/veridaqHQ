@@ -19,6 +19,7 @@
     "typecheck": "tsc -p backend/tsconfig.json --noEmit && tsc -p frontend/tsconfig.json --noEmit",
     "db:generate": "pnpm --filter veridaq-backend db:generate",
     "db:migrate": "pnpm --filter veridaq-backend db:migrate",
+    "db:deploy": "pnpm --filter veridaq-backend db:deploy",
     "db:push": "pnpm --filter veridaq-backend db:push",
     "db:seed": "pnpm --filter veridaq-backend db:seed",
     "db:studio": "pnpm --filter veridaq-backend db:studio",

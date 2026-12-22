@@ -23,6 +23,10 @@ pub enum CoreError {
     InsufficientFee = 9,
     ProofVerificationFailed = 10,
     NotFound = 11,
+    InvalidAmount = 12,
+    PublicSignalMismatch = 13,
+    InstitutionMismatch = 14,
+    InvalidClaimType = 15,
 }
 
 #[derive(Clone, Debug, Eq, PartialEq)]
@@ -107,6 +111,18 @@ fn make_id(env: &Env, n: u32) -> BytesN<32> {
     let mut b = [0u8; 32];
     b[..4].copy_from_slice(&n.to_be_bytes());
     BytesN::from_array(env, &b)
+}
+
+fn u32_to_bytes32(env: &Env, value: u32) -> BytesN<32> {
+    let mut bytes = [0u8; 32];
+    bytes[28..].copy_from_slice(&value.to_be_bytes());
+    BytesN::from_array(env, &bytes)
+}
+
+fn u64_to_bytes32(env: &Env, value: u64) -> BytesN<32> {
+    let mut bytes = [0u8; 32];
+    bytes[24..].copy_from_slice(&value.to_be_bytes());
+    BytesN::from_array(env, &bytes)
 }
 
 #[contract]
@@ -364,6 +380,9 @@ impl VeridaqCore {
         amt: i128,
     ) -> Result<(), CoreError> {
         caller.require_auth();
+        if amt <= 0 {
+            return Err(CoreError::InvalidAmount);
+        }
         let reg: Address = env
             .storage()
             .instance()
@@ -382,6 +401,14 @@ impl VeridaqCore {
         if !u {
             return Err(CoreError::InstitutionNotActive);
         }
+        let institution_wallet: Address = env.invoke_contract(
+            &reg,
+            &Symbol::new(&env, "get_wallet"),
+            (id.clone(),).into_val(&env),
+        );
+        if caller != institution_wallet {
+            return Err(CoreError::Unauthorized);
+        }
 
         let bal: i128 = env
             .storage()
@@ -398,7 +425,11 @@ impl VeridaqCore {
             env.storage().persistent().remove(&DataKey::InstBal(id));
         }
 
-        token::TokenClient::new(&env, &xlm).transfer(&caller, env.current_contract_address(), &amt);
+        token::TokenClient::new(&env, &xlm).transfer(
+            &env.current_contract_address(),
+            &caller,
+            &amt,
+        );
         Ok(())
     }
 
@@ -411,6 +442,9 @@ impl VeridaqCore {
         caller.require_auth();
         if caller != admin {
             return Err(CoreError::Unauthorized);
+        }
+        if amt <= 0 {
+            return Err(CoreError::InvalidAmount);
         }
         let bal: i128 = env
             .storage()
@@ -429,7 +463,11 @@ impl VeridaqCore {
             .instance()
             .set(&DataKey::AdminBal, &(bal - amt));
 
-        token::TokenClient::new(&env, &xlm).transfer(&caller, env.current_contract_address(), &amt);
+        token::TokenClient::new(&env, &xlm).transfer(
+            &env.current_contract_address(),
+            &caller,
+            &amt,
+        );
         Ok(())
     }
 
@@ -470,6 +508,7 @@ impl VeridaqCore {
     pub fn request_verification(
         env: Env,
         caller: Address,
+        employer: Address,
         institution_id: BytesN<32>,
         nullifier: BytesN<32>,
         claim_type: u32,
@@ -483,6 +522,17 @@ impl VeridaqCore {
         sig_threshold: BytesN<32>,
     ) -> Result<bool, CoreError> {
         caller.require_auth();
+        if !(1..=5).contains(&claim_type) {
+            return Err(CoreError::InvalidClaimType);
+        }
+        let admin: Address = env
+            .storage()
+            .instance()
+            .get(&DataKey::Admin)
+            .ok_or(CoreError::Unauthorized)?;
+        if caller != admin {
+            return Err(CoreError::Unauthorized);
+        }
 
         let reg: Address = env
             .storage()
@@ -498,12 +548,20 @@ impl VeridaqCore {
             return Err(CoreError::InstitutionNotActive);
         }
 
-        if !env
+        let record: CredentialRecord = env
             .storage()
             .persistent()
-            .has(&DataKey::Record(nullifier.clone()))
+            .get(&DataKey::Record(nullifier.clone()))
+            .ok_or(CoreError::CredentialNotFound)?;
+        if record.institution_id != institution_id {
+            return Err(CoreError::InstitutionMismatch);
+        }
+        if record.commitment != sig_commitment
+            || record.nullifier != sig_nullifier
+            || u32_to_bytes32(&env, claim_type) != sig_claim_type
+            || u64_to_bytes32(&env, threshold) != sig_threshold
         {
-            return Err(CoreError::CredentialNotFound);
+            return Err(CoreError::PublicSignalMismatch);
         }
         if env
             .storage()
@@ -522,14 +580,14 @@ impl VeridaqCore {
         let emp: Option<EmployerState> = env
             .storage()
             .persistent()
-            .get(&DataKey::Employer(caller.clone()));
+            .get(&DataKey::Employer(employer.clone()));
         if let Some(mut s) = emp {
             if s.free_remaining > 0 {
                 s.free_remaining -= 1;
                 s.total += 1;
                 env.storage()
                     .persistent()
-                    .set(&DataKey::Employer(caller.clone()), &s);
+                    .set(&DataKey::Employer(employer.clone()), &s);
                 fee_paid = 0;
             } else {
                 let cfg: FeeConfig = env
@@ -593,7 +651,7 @@ impl VeridaqCore {
             &DataKey::Verification(rid.clone()),
             &VerificationRequest {
                 id: rid,
-                employer: caller,
+                employer,
                 institution_id,
                 nullifier,
                 claim_type,

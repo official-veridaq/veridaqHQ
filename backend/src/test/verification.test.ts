@@ -11,11 +11,13 @@
  */
 
 import { PrismaClient } from "@prisma/client"
-import { beforeAll, describe, expect, it, vi } from "vitest"
+import { afterAll, beforeAll, describe, expect, it, vi } from "vitest"
 import { VerificationService } from "../services/verification.service.js"
 import { encrypt } from "../utils/crypto.js"
 import { hashToField } from "../utils/field.js"
 import { BlockchainService } from "./mocks/blockchain.service.js"
+
+type RealBlockchainService = import("../services/blockchain.service.js").BlockchainService
 
 // Mock ProofService so we never touch the circuit files in tests
 vi.mock("../services/proof.service.js", () => ({
@@ -43,6 +45,7 @@ let prisma: PrismaClient
 let verifySvc: VerificationService | undefined
 let institutionId: string
 let employerId: string
+let employerWalletAddress: string
 let institutionOnChainId: string
 
 beforeAll(async () => {
@@ -59,17 +62,29 @@ beforeAll(async () => {
 
     const emp = await prisma.employer.findUnique({
       where: { email: "firstbank@veridaq.xyz" },
-      select: { id: true },
+      select: { id: true, walletAddress: true },
     })
     if (!emp) throw new Error("Seed employer not found — run pnpm db:seed first")
     employerId = emp.id
+    employerWalletAddress = emp.walletAddress
 
     const mockBlockchain =
       new BlockchainService() as unknown as import("../services/blockchain.service.js").BlockchainService
     verifySvc = new VerificationService(prisma, mockBlockchain)
-  } catch {
-    // Database not available — tests silently skip
+  } catch (err) {
+    if (process.env.CI === "true") throw err
+    // Database not available — local database-dependent tests are skipped.
   }
+})
+
+afterAll(async () => {
+  if (verifySvc) {
+    await prisma.employer.update({
+      where: { id: employerId },
+      data: { freeVerificationsRemaining: 3, verificationCredits: 0 },
+    })
+  }
+  await prisma?.$disconnect()
 })
 
 describe("VerificationService.getActiveInstitutions", () => {
@@ -178,6 +193,150 @@ describe("VerificationService.createRequest — with a real credential", () => {
       expect(["PROCESSING", "AWAITING_INSTITUTION"]).toContain(result.status)
       await prisma.verificationRequest.delete({ where: { id: result.requestId } })
     }
+  })
+
+  it("persists course details and queues course claims for manual review", async () => {
+    if (!verifySvc) return
+
+    const result = await verifySvc.createRequest({
+      employerId,
+      institutionOnChainId,
+      matricNumber: "TEST/2024/CS/001",
+      claimType: 6,
+      threshold: 0,
+      courseName: "Operating Systems",
+    })
+
+    expect("requestId" in result).toBe(true)
+    if (!("requestId" in result)) throw new Error("Course claim request was not created")
+    expect(result.status).toBe("AWAITING_INSTITUTION")
+    const requestId = result.requestId
+    const request = await prisma.verificationRequest.findUnique({
+      where: { id: requestId },
+    })
+    expect(request?.courseName).toBe("Operating Systems")
+    expect(request?.status).toBe("AWAITING_INSTITUTION")
+    await prisma.verificationRequest.delete({ where: { id: requestId } })
+  })
+
+  it("rejects verification when the employer has no remaining credits", async () => {
+    if (!verifySvc) return
+    await prisma.employer.update({
+      where: { id: employerId },
+      data: { freeVerificationsRemaining: 0, verificationCredits: 0 },
+    })
+    const result = await verifySvc.createRequest({
+      employerId,
+      institutionOnChainId,
+      matricNumber: "TEST/2024/CS/001",
+      claimType: 1,
+      threshold: 0,
+    })
+    expect(result.error).toBe("NO_VERIFICATIONS_REMAINING")
+    await prisma.employer.update({
+      where: { id: employerId },
+      data: { freeVerificationsRemaining: 3, verificationCredits: 0 },
+    })
+  })
+
+  it("fails closed when the on-chain revocation check is unavailable", async () => {
+    if (!verifySvc) return
+
+    const failingBlockchain = new BlockchainService()
+    vi.spyOn(failingBlockchain, "isRevoked").mockRejectedValue(new Error("Soroban RPC unavailable"))
+    const service = new VerificationService(
+      prisma,
+      failingBlockchain as unknown as RealBlockchainService
+    )
+    const result = await service.createRequest({
+      employerId,
+      institutionOnChainId,
+      matricNumber: "TEST/2024/CS/001",
+      claimType: 1,
+      threshold: 0,
+    })
+
+    expect(result.error).toBe("REVOCATION_CHECK_FAILED")
+    expect(result).not.toHaveProperty("requestId")
+  })
+
+  it("records the Soroban transaction for a verified automated claim", async () => {
+    if (!verifySvc) return
+    const credential = await prisma.credential.findUnique({ where: { nullifier: credentialNullifier } })
+    if (!credential) throw new Error("Test credential was not created")
+    const request = await prisma.verificationRequest.create({
+      data: {
+        employerId, institutionId, credentialId: credential.id,
+        matricNumber: "TEST/2024/CS/001", claimType: 1, threshold: 0, status: "PROCESSING",
+      },
+    })
+    await prisma.employer.update({
+      where: { id: employerId },
+      data: { freeVerificationsRemaining: { decrement: 1 } },
+    })
+    const blockchain = new BlockchainService()
+    const submit = vi.spyOn(blockchain, "requestVerification").mockResolvedValue({
+      txHash: "soroban-testnet-tx", verified: true,
+    })
+    const service = new VerificationService(prisma, blockchain as unknown as RealBlockchainService)
+    await service.runProofGeneration(request.id, credential, "123456", employerWalletAddress, "FREE", {
+      employerId, institutionOnChainId, matricNumber: "TEST/2024/CS/001", claimType: 1, threshold: 0,
+    })
+    const updated = await prisma.verificationRequest.findUnique({ where: { id: request.id } })
+    expect(submit).toHaveBeenCalledOnce()
+    expect(updated?.status).toBe("COMPLETED")
+    expect(updated?.result).toBe("VERIFIED")
+    expect(updated?.txHash).toBe("soroban-testnet-tx")
+    await prisma.verificationRequest.delete({ where: { id: request.id } })
+  })
+
+  it("does not report a failed claim when the verifier RPC is unavailable", async () => {
+    if (!verifySvc) return
+
+    const credential = await prisma.credential.findUnique({
+      where: { nullifier: credentialNullifier },
+    })
+    if (!credential) throw new Error("Test credential was not created")
+
+    const request = await prisma.verificationRequest.create({
+      data: {
+        employerId,
+        institutionId,
+        credentialId: credential.id,
+        matricNumber: "TEST/2024/CS/001",
+        claimType: 1,
+        threshold: 0,
+        status: "PROCESSING",
+      },
+    })
+
+    await prisma.employer.update({
+      where: { id: employerId },
+      data: { freeVerificationsRemaining: { decrement: 1 } },
+    })
+    const failingBlockchain = new BlockchainService()
+    vi.spyOn(failingBlockchain, "requestVerification").mockRejectedValue(
+      new Error("Soroban RPC unavailable")
+    )
+    const service = new VerificationService(
+      prisma,
+      failingBlockchain as unknown as RealBlockchainService
+    )
+
+    await service.runProofGeneration(request.id, credential, "123456", employerWalletAddress, "FREE", {
+      employerId,
+      institutionOnChainId,
+      matricNumber: "TEST/2024/CS/001",
+      claimType: 1,
+      threshold: 0,
+    })
+
+    const updated = await prisma.verificationRequest.findUnique({
+      where: { id: request.id },
+    })
+    expect(updated?.status).toBe("FAILED")
+    expect(updated?.result).toBeNull()
+    await prisma.verificationRequest.delete({ where: { id: request.id } })
   })
 
   it("returns REVOKED when the credential is revoked in the database", async () => {

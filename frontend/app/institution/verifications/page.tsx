@@ -55,7 +55,7 @@ export default function VerificationsPage() {
     }
   }
 
-  const getStatusBadge = (status: string) => {
+  const getStatusBadge = (status: string, result: string | null) => {
     switch (status) {
       case "AWAITING_INSTITUTION":
         return (
@@ -72,7 +72,12 @@ export default function VerificationsPage() {
       case "COMPLETED":
         return (
           <span className="text-accent bg-accent/10 border-accent/20 flex items-center gap-1 border px-2 py-1 text-xs">
-            <CheckCircle2 className="h-3 w-3" /> Completed
+            {result === "VERIFIED" ? (
+              <CheckCircle2 className="h-3 w-3" />
+            ) : (
+              <XCircle className="h-3 w-3" />
+            )}
+            {result === "VERIFIED" ? "Approved" : "Declined"}
           </span>
         )
       case "FAILED":
@@ -93,8 +98,8 @@ export default function VerificationsPage() {
   return (
     <DashboardLayout title="Verification Requests">
       <p className="text-muted mb-6 max-w-2xl text-sm">
-        Monitor incoming verification requests from employers. Claims configured for &quot;Manual
-        Review&quot; require your explicit approval before the Zero-Knowledge Proof is generated.
+        Review incoming employer requests. Manual course-completion decisions are recorded as
+        institution attestations; they are not represented as automated zero-knowledge proofs.
       </p>
 
       {loading ? (
@@ -115,7 +120,7 @@ export default function VerificationsPage() {
                 <th className="px-4 py-3 font-medium">Date</th>
                 <th className="px-4 py-3 font-medium">Employer</th>
                 <th className="px-4 py-3 font-medium">Matric No.</th>
-                <th className="hidden px-4 py-3 font-medium md:table-cell">Claim Code</th>
+                <th className="hidden px-4 py-3 font-medium md:table-cell">Course / Claim</th>
                 <th className="px-4 py-3 font-medium">Status</th>
                 <th className="px-4 py-3 text-right font-medium">Actions</th>
               </tr>
@@ -132,8 +137,10 @@ export default function VerificationsPage() {
                     </div>
                   </td>
                   <td className="px-4 py-3 font-mono opacity-80">{r.matricNumber}</td>
-                  <td className="hidden px-4 py-3 md:table-cell">Code {r.claimType}</td>
-                  <td className="px-4 py-3">{getStatusBadge(r.status)}</td>
+                  <td className="hidden px-4 py-3 md:table-cell">
+                    {r.courseName || `Code ${r.claimType}`}
+                  </td>
+                  <td className="px-4 py-3">{getStatusBadge(r.status, r.result)}</td>
                   <td className="px-4 py-3 text-right">
                     {r.status === "AWAITING_INSTITUTION" && (
                       <div className="flex justify-end gap-2">

@@ -1,7 +1,9 @@
 import { resolve } from "node:path"
+import dotenv from "dotenv"
 import { defineConfig } from "vitest/config"
 
 const root = __dirname // backend/
+dotenv.config({ path: resolve(root, "../.env") })
 
 export default defineConfig({
   resolve: {
@@ -27,11 +29,13 @@ export default defineConfig({
       REFRESH_SECRET: process.env.REFRESH_SECRET ?? "test_refresh_secret_min_32_chars_long_yes",
       STELLAR_RPC_URL: "https://soroban-testnet.stellar.org",
       STELLAR_NETWORK_PASSPHRASE: "Test SDF Network ; September 2015",
-      PLATFORM_ADMIN_SECRET_KEY: "SAKJGCYSE3GSBGGCGHGYFSXFDUHWC2FZ6JEMBLJ5TMRRH7C3J6ZD3X3Y",
       PLATFORM_ADMIN_PUBLIC_KEY: "GDTBSEHROHY6DBR4275ICUMCL46WYYV4BB5YARZMJM373MPLUYVJJORT",
       CIRCUIT_ZKEY_PATH: "/tmp/test/credential_final.zkey",
       CIRCUIT_WASM_PATH: "/tmp/test/credential.wasm",
-      ENCRYPTION_KEY: "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
+      // Match the database seed's encryption key in CI; use a stable local test key otherwise.
+      ENCRYPTION_KEY:
+        process.env.ENCRYPTION_KEY ??
+        "abcdef0123456789abcdef0123456789abcdef0123456789abcdef0123456789",
     },
     // Absolute paths so vitest resolves correctly regardless of cwd
     include: [resolve(root, "src/test/**/*.test.ts")],

@@ -62,7 +62,8 @@ beforeAll(async () => {
   prisma = new PrismaClient()
   try {
     await prisma.$connect()
-  } catch {
+  } catch (err) {
+    if (process.env.CI === "true") throw err
     return
   }
 
@@ -244,6 +245,7 @@ describe("Institution Flow", () => {
         threshold: 500,
         reviewType: "AUTO",
       })
+      if ("error" in claim) throw new Error(claim.error)
       expect(claim.id).toBeTruthy()
       expect(claim.label).toBe("Simulation Test Claim")
       expect(claim.claimCode).toBe(99)
@@ -256,10 +258,10 @@ describe("Institution Flow", () => {
         label: "Updated Simulation Claim",
         description: "Updated description",
       })
-      expect(updated).not.toBeNull()
-      expect(updated!.label).toBe("Updated Simulation Claim")
-      expect(updated!.description).toBe("Updated description")
-      expect(updated!.threshold).toBe(500) // unchanged
+      if (!updated || "error" in updated) throw new Error("Claim update failed")
+      expect(updated.label).toBe("Updated Simulation Claim")
+      expect(updated.description).toBe("Updated description")
+      expect(updated.threshold).toBe(500) // unchanged
     })
 
     it("refuses to update a claim from another institution", async () => {
@@ -671,7 +673,7 @@ describe("Payment Flow", () => {
     let paymentId: string
     let referenceId: string
 
-    it("completes a fiat payment and applies it", async () => {
+    it("does not apply credits from an unverified fiat session", async () => {
       const payment = await paymentSvc.createPayment({
         type: "INSTITUTION_FUNDING",
         method: "FIAT",
@@ -691,13 +693,11 @@ describe("Payment Flow", () => {
         "500.00",
         "USD"
       )
-      expect("completed" in result).toBe(true)
-      if ("completed" in result) {
-        expect(result.completed).toBe(true)
-      }
+      expect("error" in result).toBe(true)
+      if ("error" in result) expect(result.error).toBe("SETTLEMENT_DISABLED")
 
       const updated = await prisma.payment.findUnique({ where: { id: paymentId } })
-      expect(updated?.status).toBe("COMPLETED")
+      expect(updated?.status).toBe("PENDING")
       await prisma.payment.delete({ where: { id: paymentId } }).catch(() => {})
     })
 
@@ -712,12 +712,10 @@ describe("Payment Flow", () => {
       paymentId = payment.id
       referenceId = payment.referenceId
 
-      await paymentSvc.completeFiatPayment(referenceId, "test", "s1", "10.00", "USD")
-      const result = await paymentSvc.completeFiatPayment(referenceId, "test", "s1", "10.00", "USD")
-      expect("error" in result).toBe(true)
-      if ("error" in result) {
-        expect(result.error).toBe("ALREADY_PROCESSED")
-      }
+      const first = await paymentSvc.completeFiatPayment(referenceId, "test", "s1", "10.00", "USD")
+      const second = await paymentSvc.completeFiatPayment(referenceId, "test", "s1", "10.00", "USD")
+      expect("error" in first && first.error).toBe("SETTLEMENT_DISABLED")
+      expect("error" in second && second.error).toBe("SETTLEMENT_DISABLED")
 
       await prisma.payment.delete({ where: { id: paymentId } }).catch(() => {})
     })

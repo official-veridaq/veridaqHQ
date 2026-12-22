@@ -19,6 +19,12 @@ const prisma = new PrismaClient()
 const COST = 12
 
 async function main() {
+  if (process.env.NODE_ENV === "production" && process.env.ALLOW_DEMO_SEED !== "true") {
+    throw new Error(
+      "Refusing to create demo accounts in production. Set ALLOW_DEMO_SEED=true only for an explicitly isolated demo deployment."
+    )
+  }
+
   console.info("Seeding database...")
 
   const adminHash = await bcryptjs.hash("Admin@2026!", COST)
@@ -112,7 +118,7 @@ async function main() {
       },
       {
         institutionId: inst.id,
-        label: "Course-Specific Completion",
+        label: "Course Completion (manual review)",
         claimCode: 6,
         threshold: 0,
         reviewType: "MANUAL",

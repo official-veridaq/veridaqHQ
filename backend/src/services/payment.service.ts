@@ -60,112 +60,31 @@ export class PaymentService {
     return payment
   }
 
-  async completeCryptoPayment(referenceId: string, txHash: string) {
-    const payment = await this.prisma.payment.findUnique({ where: { referenceId } })
-    if (!payment) return { error: "NOT_FOUND" as const }
-    if (payment.status !== "PENDING") return { error: "ALREADY_PROCESSED" as const }
-
-    await this.prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: "COMPLETED",
-        method: "CRYPTO",
-        txHash,
-        completedAt: new Date(),
-      },
-    })
-
-    await this.applyPayment(payment)
-    return { completed: true }
-  }
-
   async completeFiatPayment(
-    referenceId: string,
-    fiatProvider: string,
-    fiatSessionId: string,
-    amountFiat: string,
-    fiatCurrency: string
+    _referenceId: string,
+    _provider: string,
+    _sessionId: string,
+    _amount: string,
+    _currency: string
   ) {
-    const payment = await this.prisma.payment.findUnique({ where: { referenceId } })
-    if (!payment) return { error: "NOT_FOUND" as const }
-    if (payment.status !== "PENDING") return { error: "ALREADY_PROCESSED" as const }
+    return { error: "SETTLEMENT_DISABLED" as const }
+  }
 
-    await this.prisma.payment.update({
-      where: { id: payment.id },
-      data: {
-        status: "COMPLETED",
-        method: "FIAT",
-        fiatProvider,
-        fiatSessionId,
-        amountFiat,
-        fiatCurrency,
-        completedAt: new Date(),
+  async completeCryptoPayment(_referenceId: string, _txHash: string) {
+    return { error: "SETTLEMENT_DISABLED" as const }
+  }
+
+  async failPayment(referenceId: string, payerId: string, payerRole: string) {
+    const result = await this.prisma.payment.updateMany({
+      where: {
+        referenceId,
+        payerId,
+        payerRole,
+        status: "PENDING",
       },
-    })
-
-    await this.applyPayment(payment)
-    return { completed: true }
-  }
-
-  private async applyPayment(payment: {
-    id: string
-    type: PaymentType
-    payerId: string
-    payerRole: string
-    amountWei: string
-    method?: string | null
-  }) {
-    if (payment.type === "INSTITUTION_UPGRADE") {
-      await this.prisma.institution.update({
-        where: { id: payment.payerId },
-        data: { tier: "PAID" },
-      })
-    } else if (payment.type === "EMPLOYER_TOPUP") {
-      const emp = await this.prisma.employer.findUnique({ where: { id: payment.payerId } })
-      if (emp) {
-        const added = this.calculateCreditsForAmount(payment.amountWei)
-        await this.prisma.employer.update({
-          where: { id: payment.payerId },
-          data: { verificationCredits: { increment: added } },
-        })
-        if (emp.walletAddress) {
-          try {
-            await this.blockchainSvc.initialiseEmployer(emp.walletAddress)
-          } catch (err) {
-            log.error({ err, employerId: payment.payerId }, "Failed to re-init employer")
-          }
-        }
-      }
-    }
-
-    await this.prisma.auditLog.create({
-      data: {
-        action: "PAYMENT_" + payment.type,
-        details: {
-          paymentId: payment.id,
-          amountWei: payment.amountWei,
-          payerId: payment.payerId,
-          payerRole: payment.payerRole,
-          method: payment.method,
-        },
-      },
-    })
-  }
-
-  private calculateCreditsForAmount(amountStr: string): number {
-    const pack = CREDIT_PACKS.find(
-      (p) => p.amountXlm === amountStr || String(Number(p.amountXlm) / 100) === amountStr
-    )
-    return pack?.credits ?? 10
-  }
-
-  async failPayment(referenceId: string) {
-    const payment = await this.prisma.payment.findUnique({ where: { referenceId } })
-    if (!payment) return { error: "NOT_FOUND" as const }
-    await this.prisma.payment.update({
-      where: { id: payment.id },
       data: { status: "FAILED" },
     })
+    if (result.count === 0) return { error: "NOT_FOUND_OR_NOT_PENDING" as const }
     return { failed: true }
   }
 

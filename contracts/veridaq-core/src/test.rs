@@ -182,3 +182,134 @@ fn test_get_record() {
     assert_eq!(record.graduation_year, 2024);
     assert_eq!(record.degree_type_code, 2);
 }
+
+#[test]
+fn test_withdrawals_reject_non_positive_amounts() {
+    let (_env, core, admin, inst_id, _xlm) = setup();
+
+    let admin_result = core.try_withdraw_admin(&admin, &0);
+    assert_eq!(
+        admin_result.err().unwrap().unwrap(),
+        CoreError::InvalidAmount
+    );
+
+    let institution_result = core.try_withdraw_inst(&admin, &inst_id, &0);
+    assert_eq!(
+        institution_result.err().unwrap().unwrap(),
+        CoreError::InvalidAmount
+    );
+}
+
+#[test]
+fn test_institution_withdrawal_requires_registered_wallet() {
+    let (env, core, _admin, inst_id, _xlm) = setup();
+    let unauthorised_wallet = Address::generate(&env);
+
+    let result = core.try_withdraw_inst(&unauthorised_wallet, &inst_id, &1);
+    assert_eq!(result.err().unwrap().unwrap(), CoreError::Unauthorized);
+}
+
+#[test]
+fn test_request_verification_rejects_unbound_public_signals() {
+    let (env, core, admin, inst_id, _xlm) = setup();
+    let commitment = BytesN::from_array(&env, &[10u8; 32]);
+    let nullifier = BytesN::from_array(&env, &[20u8; 32]);
+    core.register_batch(
+        &admin,
+        &inst_id,
+        &vec![&env, commitment],
+        &vec![&env, nullifier.clone()],
+        &2025u32,
+        &1u32,
+    );
+
+    let employer = Address::generate(&env);
+    let proof_a = BytesN::from_array(&env, &[0u8; 64]);
+    let proof_b = BytesN::from_array(&env, &[0u8; 128]);
+    let proof_c = BytesN::from_array(&env, &[0u8; 64]);
+    let mismatched_commitment = BytesN::from_array(&env, &[11u8; 32]);
+    let mut claim_type_signal = [0u8; 32];
+    claim_type_signal[31] = 1;
+    let sig_claim_type = BytesN::from_array(&env, &claim_type_signal);
+    let sig_threshold = BytesN::from_array(&env, &[0u8; 32]);
+
+    let result = core.try_request_verification(
+        &admin,
+        &employer,
+        &inst_id,
+        &nullifier,
+        &1u32,
+        &0u64,
+        &proof_a,
+        &proof_b,
+        &proof_c,
+        &mismatched_commitment,
+        &nullifier,
+        &sig_claim_type,
+        &sig_threshold,
+    );
+
+    assert_eq!(
+        result.err().unwrap().unwrap(),
+        CoreError::PublicSignalMismatch
+    );
+}
+
+#[test]
+fn test_request_verification_only_accepts_platform_admin_relayer() {
+    let (env, core, _admin, inst_id, _xlm) = setup();
+    let attacker = Address::generate(&env);
+    let employer = Address::generate(&env);
+    let nullifier = BytesN::from_array(&env, &[20u8; 32]);
+    let zero_a = BytesN::from_array(&env, &[0u8; 64]);
+    let zero_b = BytesN::from_array(&env, &[0u8; 128]);
+    let zero_c = BytesN::from_array(&env, &[0u8; 64]);
+    let zero_signal = BytesN::from_array(&env, &[0u8; 32]);
+
+    let result = core.try_request_verification(
+        &attacker,
+        &employer,
+        &inst_id,
+        &nullifier,
+        &1u32,
+        &0u64,
+        &zero_a,
+        &zero_b,
+        &zero_c,
+        &zero_signal,
+        &nullifier,
+        &zero_signal,
+        &zero_signal,
+    );
+
+    assert_eq!(result.err().unwrap().unwrap(), CoreError::Unauthorized);
+}
+
+#[test]
+fn test_request_verification_rejects_manual_course_claims() {
+    let (env, core, admin, inst_id, _xlm) = setup();
+    let employer = Address::generate(&env);
+    let nullifier = BytesN::from_array(&env, &[20u8; 32]);
+    let zero_a = BytesN::from_array(&env, &[0u8; 64]);
+    let zero_b = BytesN::from_array(&env, &[0u8; 128]);
+    let zero_c = BytesN::from_array(&env, &[0u8; 64]);
+    let zero_signal = BytesN::from_array(&env, &[0u8; 32]);
+
+    let result = core.try_request_verification(
+        &admin,
+        &employer,
+        &inst_id,
+        &nullifier,
+        &6u32,
+        &0u64,
+        &zero_a,
+        &zero_b,
+        &zero_c,
+        &zero_signal,
+        &nullifier,
+        &zero_signal,
+        &zero_signal,
+    );
+
+    assert_eq!(result.err().unwrap().unwrap(), CoreError::InvalidClaimType);
+}

@@ -15,7 +15,6 @@ const dateFormatter = new Intl.DateTimeFormat("en-GB", {
 
 const FONT_DIR = resolve(ROOT, "backend/src/assets/fonts")
 const ORBITRON_PATH = resolve(FONT_DIR, "Orbitron-Variable.ttf")
-const CAMBRIA_TTC = "/usr/share/fonts/truetype/msttcorefonts/CAMBRIA.TTC"
 const LOGO_WHITE = resolve(ROOT, "frontend/public/logo-white.png")
 const LOGO_BLACK = resolve(ROOT, "frontend/public/logo-black.png")
 
@@ -41,6 +40,7 @@ export class ReportService {
         id: true,
         institutionId: true,
         matricNumber: true,
+        courseName: true,
         claimType: true,
         threshold: true,
         status: true,
@@ -68,6 +68,24 @@ export class ReportService {
     })
 
     const isVerified = request.result === "VERIFIED"
+    let reviewMetadata: {
+      method?: string
+      decision?: string
+      reviewedAt?: string
+    } = {}
+    if (request.proofJson) {
+      try {
+        reviewMetadata = JSON.parse(request.proofJson) as typeof reviewMetadata
+      } catch {
+        reviewMetadata = {}
+      }
+    }
+    const verificationMethod =
+      reviewMetadata.method === "MANUAL_INSTITUTION_REVIEW"
+        ? "MANUAL_INSTITUTION_REVIEW"
+        : reviewMetadata.method === "MOCK_DEMO"
+          ? "MOCK_DEMO"
+          : "GROTH16_ZKP"
     const buffer = await this.renderPdf({
       requestId: request.id,
       institutionName: request.institution.name,
@@ -78,6 +96,10 @@ export class ReportService {
       claimDescription: claim?.description ?? null,
       threshold: request.threshold,
       matricNumber: request.matricNumber,
+      courseName: request.courseName,
+      verificationMethod,
+      reviewDecision: reviewMetadata.decision ?? null,
+      reviewedAt: reviewMetadata.reviewedAt ?? null,
       result: request.result,
       isVerified,
       txHash: request.txHash,
@@ -100,6 +122,10 @@ export class ReportService {
     claimDescription: string | null
     threshold: number
     matricNumber: string
+    courseName: string | null
+    verificationMethod: string
+    reviewDecision: string | null
+    reviewedAt: string | null
     result: string
     isVerified: boolean
     txHash: string | null
@@ -117,7 +143,6 @@ export class ReportService {
       doc.on("error", reject)
 
       doc.registerFont("Orbitron", ORBITRON_PATH)
-      doc.registerFont("Cambria", CAMBRIA_TTC, "Cambria")
 
       const M = 40
       const CW = doc.page.width - M * 2
@@ -136,11 +161,11 @@ export class ReportService {
         rowToggle = !rowToggle
         const ry = doc.y
         doc.rect(LX, ry, CW, rh).fill(rowToggle ? ROW_LIGHT : WHITE)
-        doc.fontSize(7.5).fillColor(MUTED).font("Cambria")
+        doc.fontSize(7.5).fillColor(MUTED).font("Times-Roman")
         doc.text(label, LX + 8, ry + 3, { width: 130 })
         doc.fillColor(FG)
         if (mono) doc.font("Courier").fontSize(6.5)
-        else doc.font("Cambria").fontSize(7.5)
+        else doc.font("Times-Roman").fontSize(7.5)
         doc.text(value, LX + 146, ry + 3, { width: CW - 160, lineBreak: false })
         doc.y = ry + rh
       }
@@ -166,13 +191,13 @@ export class ReportService {
       doc.image(LOGO_WHITE, M, 13, { width: 24, height: 24 })
       doc.fontSize(15).fillColor(WHITE).font("Orbitron")
       doc.text("VERIDAQ", M + 32, 13)
-      doc.fontSize(6.5).fillColor(MUTED).font("Cambria")
+      doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
       doc.text("Credential Verification Report", M + 32, 31)
 
       doc.fontSize(8).fillColor(WHITE).font("Courier")
       const ref = data.requestId.slice(0, 8).toUpperCase()
       doc.text(`REF: ${ref}`, M, 13, { width: CW, align: "right" })
-      doc.fontSize(6.5).fillColor(MUTED).font("Cambria")
+      doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
       doc.text("CONFIDENTIAL", M, 27, { width: CW, align: "right" })
 
       doc.y = 60
@@ -185,11 +210,17 @@ export class ReportService {
       doc.roundedRect(LX, doc.y, CW, 28, 3).lineWidth(0.5).stroke(bc)
       doc.fontSize(12).fillColor(bc).font("Orbitron")
       doc.text(v ? "VERIFIED" : "NOT VERIFIED", LX + 12, doc.y + 6)
-      doc.fontSize(6.5).fillColor(MUTED).font("Cambria")
+      doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
       doc.text(
         v
-          ? "Cryptographic proof verified on-chain"
-          : "Proof verification failed or credential revoked",
+          ? data.verificationMethod === "MANUAL_INSTITUTION_REVIEW"
+            ? "Approved by the issuing institution after manual review"
+            : data.verificationMethod === "MOCK_DEMO"
+              ? "Mock demo result — no cryptographic proof was generated"
+              : "Cryptographic proof verified on-chain"
+          : data.verificationMethod === "MANUAL_INSTITUTION_REVIEW"
+            ? "The issuing institution declined this manual claim"
+            : "Proof verification failed or credential revoked",
         LX + 12,
         doc.y + 21
       )
@@ -199,6 +230,7 @@ export class ReportService {
       section("Verification Details")
       row("Institution", data.institutionName)
       row("Matriculation Number", data.matricNumber)
+      if (data.courseName) row("Course", data.courseName)
       row("Employer", data.employerName)
       row("Claim Type", data.claimLabel)
       row("Result", data.result.replace(/_/g, " "))
@@ -211,37 +243,58 @@ export class ReportService {
 
       doc.y += 4
 
-      // ════════════════ ON-CHAIN PROOF ═══════════════════════════════
-      section("On-Chain Proof")
-      row("Verification Method", "Groth16 Zero-Knowledge Proof")
-      row("Network", "Stellar Soroban Testnet")
-      if (data.txHash) {
-        row("Transaction Hash", data.txHash, true)
-        doc.y += 1
-        const url = `https://stellar.expert/explorer/testnet/tx/${data.txHash}`
-        doc.fontSize(6.5).fillColor(LINK).font("Courier")
-        doc.text(url, LX + 8, doc.y, {
-          width: CW - 16,
-          link: url,
-          underline: true,
-          lineBreak: false,
-        })
-        doc.y += 13
+      if (data.verificationMethod === "MANUAL_INSTITUTION_REVIEW") {
+        section("Institution Review")
+        row("Verification Method", "Manual institution review")
+        row("Decision", data.reviewDecision ?? data.result.replace(/_/g, " "))
+        row("Reviewing Institution", data.institutionName)
+        if (data.reviewedAt) {
+          row("Reviewed At", dateFormatter.format(new Date(data.reviewedAt)))
+        }
+      } else if (data.verificationMethod === "MOCK_DEMO") {
+        section("Demo Mode")
+        row("Verification Method", "Mock demo — no ZK proof generated")
+        doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
+        doc.text(
+          "This result was produced in local mock mode. It is not a cryptographic proof and was not submitted to Stellar.",
+          LX + 8,
+          doc.y,
+          { width: CW - 16 }
+        )
+        doc.y += 18
+      } else {
+        // ════════════════ ON-CHAIN PROOF ═══════════════════════════════
+        section("On-Chain Proof")
+        row("Verification Method", "Groth16 Zero-Knowledge Proof")
+        row("Network", "Stellar Soroban Testnet")
+        if (data.txHash) {
+          row("Transaction Hash", data.txHash, true)
+          doc.y += 1
+          const url = `https://stellar.expert/explorer/testnet/tx/${data.txHash}`
+          doc.fontSize(6.5).fillColor(LINK).font("Courier")
+          doc.text(url, LX + 8, doc.y, {
+            width: CW - 16,
+            link: url,
+            underline: true,
+            lineBreak: false,
+          })
+          doc.y += 13
+        }
+        doc.y += 4
+
+        // ════════════════ ZERO-KNOWLEDGE PROOF ═════════════════════════
+        section("Zero-Knowledge Proof")
+        const zkpNote =
+          "The following values are stored on-chain and were verified using a Groth16 zero-knowledge proof."
+        doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
+        doc.text(zkpNote, LX + 8, doc.y, { width: CW - 16, lineBreak: false })
+        doc.y += 11
+
+        if (data.credentialCommitment) row("Poseidon Commitment", data.credentialCommitment, true)
+        if (data.credentialNullifier) row("Nullifier", data.credentialNullifier, true)
+
+        doc.y += 5
       }
-      doc.y += 4
-
-      // ════════════════ ZERO-KNOWLEDGE PROOF ═════════════════════════
-      section("Zero-Knowledge Proof")
-      const zkpNote =
-        "The following values are stored on-chain and were verified using a Groth16 zero-knowledge proof."
-      doc.fontSize(6.5).fillColor(MUTED).font("Cambria")
-      doc.text(zkpNote, LX + 8, doc.y, { width: CW - 16, lineBreak: false })
-      doc.y += 11
-
-      if (data.credentialCommitment) row("Poseidon Commitment", data.credentialCommitment, true)
-      if (data.credentialNullifier) row("Nullifier", data.credentialNullifier, true)
-
-      doc.y += 5
 
       // ════════════════ AUTHENTICITY SEAL ════════════════════════════
       section("Authenticity Seal")
@@ -254,13 +307,22 @@ export class ReportService {
 
       doc.fontSize(8).fillColor(NAVY).font("Orbitron")
       doc.text("VERIFIED BY VERIDAQ", LX + 44, sa + 6)
-      doc.fontSize(6.5).fillColor(MUTED).font("Cambria")
+      doc.fontSize(6.5).fillColor(MUTED).font("Times-Roman")
       doc.text(
-        "This verification is independently verifiable on the Stellar blockchain.",
+        data.verificationMethod === "MANUAL_INSTITUTION_REVIEW"
+          ? "This decision was recorded by the issuing institution through VERIDAQ."
+          : data.verificationMethod === "MOCK_DEMO"
+            ? "This is a local mock result and is not independently verifiable."
+            : "This verification is independently verifiable on the Stellar blockchain.",
         LX + 44,
         sa + 20
       )
-      doc.text("Verify the transaction hash at stellar.expert/explorer/testnet.", LX + 44, sa + 29)
+      if (
+        data.verificationMethod !== "MANUAL_INSTITUTION_REVIEW" &&
+        data.verificationMethod !== "MOCK_DEMO"
+      ) {
+        doc.text("Verify the transaction hash at stellar.expert/explorer/testnet.", LX + 44, sa + 29)
+      }
 
       doc.y = sa + 46
 
@@ -269,14 +331,14 @@ export class ReportService {
       const fy = PAGE_BOTTOM - fh
       doc.rect(0, fy, doc.page.width, fh).fill(NAVY)
       doc.rect(0, fy, doc.page.width, 0.5).fill(MUTED)
-      doc.fontSize(6).fillColor(MUTED).font("Cambria")
+      doc.fontSize(6).fillColor(MUTED).font("Times-Roman")
       doc.text(
         `Generated ${dateFormatter.format(new Date())}  ·  Report ${data.requestId}`,
         M,
         fy + 8,
         { width: CW, align: "center" }
       )
-      doc.fontSize(5.5).fillColor(MUTED).font("Cambria")
+      doc.fontSize(5.5).fillColor(MUTED).font("Times-Roman")
       doc.text("VERIDAQ — Censor-Resistant Academic Truth", M, fy + 19, {
         width: CW,
         align: "center",

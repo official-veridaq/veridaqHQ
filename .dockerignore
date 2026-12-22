@@ -11,10 +11,15 @@
 
 # Node
 node_modules/
+**/node_modules/
+backend/dist/
 
 # Build outputs
 .next/
 out/
+backend/dist/
+frontend/.next/
+frontend/out/
 
 # IDE / editor
 .vscode/

@@ -48,14 +48,15 @@ type Groth16Proof = {
 }
 
 export class ProofService {
-  private wasmBuffer: Uint8Array
-  private zkeyBuffer: Uint8Array
+  private wasmBuffer?: Uint8Array
+  private zkeyBuffer?: Uint8Array
 
-  constructor() {
-    // Load once on startup. If these files do not exist, the server will fail to
-    // start. Run pnpm circuit:compile then pnpm circuit:setup first.
-    this.wasmBuffer = new Uint8Array(readFileSync(config.CIRCUIT_WASM_PATH))
-    this.zkeyBuffer = new Uint8Array(readFileSync(config.CIRCUIT_ZKEY_PATH))
+  private loadArtifacts() {
+    const wasm = this.wasmBuffer ?? new Uint8Array(readFileSync(config.CIRCUIT_WASM_PATH))
+    const zkey = this.zkeyBuffer ?? new Uint8Array(readFileSync(config.CIRCUIT_ZKEY_PATH))
+    this.wasmBuffer = wasm
+    this.zkeyBuffer = zkey
+    return { wasm, zkey }
   }
 
   /**
@@ -70,6 +71,26 @@ export class ProofService {
     institutionKey: string,
     publicInputs: PublicInputs
   ): Promise<ProofResult> {
+    if (config.USE_MOCK_BLOCKCHAIN) {
+      return {
+        proof: {
+          pi_a: ["1", "2"],
+          pi_b: [
+            ["3", "4"],
+            ["5", "6"],
+          ],
+          pi_c: ["7", "8"],
+        },
+        publicSignals: [
+          BigInt(publicInputs.commitment).toString(),
+          BigInt(publicInputs.nullifier).toString(),
+          publicInputs.claimType.toString(),
+          publicInputs.threshold.toString(),
+        ],
+      }
+    }
+
+    const { wasm, zkey } = this.loadArtifacts()
     // Decrypt the stored credential plaintext
     const plaintext = decrypt(encryptedData, encryptedIv, encryptedTag)
     const attrs = JSON.parse(plaintext) as {
@@ -110,8 +131,8 @@ export class ProofService {
         claimType: publicInputs.claimType.toString(),
         threshold: publicInputs.threshold.toString(),
       },
-      this.wasmBuffer,
-      this.zkeyBuffer
+      wasm,
+      zkey
     )
 
     // Clear sensitive data from memory. JavaScript does not provide secure memory
@@ -132,6 +153,7 @@ export class ProofService {
     publicSignals: string[],
     vkeyPath: string
   ): Promise<boolean> {
+    if (config.USE_MOCK_BLOCKCHAIN) return true
     const vkey = JSON.parse(readFileSync(vkeyPath, "utf8"))
     return snarkjs.groth16.verify(vkey, publicSignals, proof)
   }
